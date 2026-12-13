@@ -6,5 +6,5 @@ pillow
 tonutils
 ton-core
 requests
-aiosend
-cryptopay-python-sdk
+openai
+ddgs
