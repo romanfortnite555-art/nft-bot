@@ -5,13 +5,24 @@ import sqlite3
 import time
 import random
 import telegram_gifts_price as tgp
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
 from flask import Flask
 
 # --- НАСТРОЙКИ ---
 TOKEN = '9096623756:AAEdoOLtYMt-pgoVT8a4x2OAOAhF5_rFyBQ'
+ADMIN_ID = 7327524782  # Твой ID
+
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
+
+# --- ФИЛЬТР ДОСТУПА (ТОЛЬКО ДЛЯ ТЕБЯ) ---
+def admin_only(func):
+    def wrapper(message: Message):
+        if message.from_user.id != ADMIN_ID:
+            bot.reply_to(message, "⛔ Доступ запрещен. Этот бот только для моего создателя!")
+            return
+        return func(message)
+    return wrapper
 
 # --- БАЗА ДАННЫХ ---
 def init_db():
@@ -30,34 +41,44 @@ init_db()
 def main_menu():
     markup = InlineKeyboardMarkup(row_width=2)
     btn1 = InlineKeyboardButton("📊 Узнать цену", callback_data="check_price")
-    btn2 = InlineKeyboardButton("🔔 Мои уведомления", callback_data="my_alerts")
+    btn2 = InlineKeyboardButton("🔔 Уведомления", callback_data="my_alerts")
     btn3 = InlineKeyboardButton("🛒 История покупок", callback_data="my_purchases")
-    btn4 = InlineKeyboardButton("🎲 Случайный подарок", callback_data="random_gift")
-    btn5 = InlineKeyboardButton("❓ Помощь", callback_data="help")
+    btn4 = InlineKeyboardButton("🎲 Рандомный подарок", callback_data="random_gift")
+    btn5 = InlineKeyboardButton("💼 Мой кошелек", callback_data="wallet_info")
+    btn6 = InlineKeyboardButton("🤖 Купить подарок", callback_data="buy_gift")
+    btn7 = InlineKeyboardButton("💸 Продать подарок", callback_data="sell_gift")
+    btn8 = InlineKeyboardButton("❓ Инструкция", callback_data="help")
     markup.add(btn1, btn2, btn3, btn4)
-    markup.add(btn5)
+    markup.add(btn5, btn6, btn7)
+    markup.add(btn8)
     return markup
 
 # --- КОМАНДЫ И ТЕКСТ ---
 @bot.message_handler(commands=['start', 'help'])
-@bot.message_handler(func=lambda message: message.text and any(word in message.text.lower() for word in ['привет', 'помощь', 'меню']))
+@admin_only
 def start_message(message):
-    text = "Привет! Я твой NFT-помощник. 🤖\nВыбери действие на кнопках ниже или просто напиши, что хочешь сделать."
+    text = (
+        "Здарова, босс! 🤖 Я твой личный NFT-ассистент.\n"
+        "Я умею следить за ценами, вести историю и готов к будущим сделкам.\n\n"
+        "Жми кнопки ниже или просто напиши, что хочешь сделать."
+    )
     bot.send_message(message.chat.id, text, reply_markup=main_menu())
 
+# Обработка текстовых команд (например, "цена plushpepe")
 @bot.message_handler(func=lambda message: message.text and 'цена' in message.text.lower())
+@admin_only
 def text_check_price(message):
     text = message.text.lower().replace('цена', '').strip()
     if not text:
         bot.reply_to(message, "Напиши название подарка, например: 'цена plushpepe'")
         return
     
-    msg = bot.reply_to(message, f"Ищу цену для {text}...")
+    msg = bot.reply_to(message, f"Секунду, ищу цену для {text}...")
     try:
         floor_price = tgp.get_floor(text)
-        bot.edit_message_text(f"Подарок: {text}\nЦена: {floor_price} GRAM", message.chat.id, msg.message_id)
-    except Exception as e:
-        bot.edit_message_text(f"Не удалось найти цену для '{text}'. Проверь название.", message.chat.id, msg.message_id)
+        bot.edit_message_text(f"📦 Подарок: {text}\n💰 Цена: {floor_price} GRAM", message.chat.id, msg.message_id)
+    except Exception:
+        bot.edit_message_text(f"Босс, я не нашел '{text}'. Возможно, название написано с ошибкой или этого подарка нет на маркете.", message.chat.id, msg.message_id)
 
 # --- ОБРАБОТКА КНОПОК (CALLBACK) ---
 @bot.callback_query_handler(func=lambda call: True)
@@ -65,7 +86,7 @@ def handle_query(call):
     bot.answer_callback_query(call.id)
     
     if call.data == "check_price":
-        msg = bot.send_message(call.message.chat.id, "Напиши название подарка (на английском, например: plushpepe, durovscap):")
+        msg = bot.send_message(call.message.chat.id, "Скинь мне название подарка на английском (например: plushpepe, durovscap):")
         bot.register_next_step_handler(msg, process_price_check)
         
     elif call.data == "my_alerts":
@@ -75,36 +96,52 @@ def handle_query(call):
         show_purchases(call.message)
         
     elif call.data == "random_gift":
-        gifts = ["plushpepe", "durovscap", "lolpop", "heart", "bear", "rocket"]
+        gifts = ["plushpepe", "durovscap", "lolpop", "heart", "bear", "rocket", "santa", "bouquet"]
         gift = random.choice(gifts)
         try:
             floor_price = tgp.get_floor(gift)
-            bot.send_message(call.message.chat.id, f"🎲 Случайный подарок: {gift}\nЦена: {floor_price} GRAM", reply_markup=main_menu())
+            bot.send_message(call.message.chat.id, f"🎲 Рулетка нашептала: {gift}\n💰 Цена на рынке: {floor_price} GRAM", reply_markup=main_menu())
         except:
-            bot.send_message(call.message.chat.id, f"🎲 Случайный подарок: {gift}. Цену узнать не удалось.", reply_markup=main_menu())
+            bot.send_message(call.message.chat.id, f"🎲 Рулетка нашептала: {gift}.\nНо цену я найти не смог.", reply_markup=main_menu())
             
+    elif call.data == "wallet_info":
+        bot.send_message(call.message.chat.id, "💼 Проверка кошелька находится в разработке.\nМы подключим TON-кошелек в следующем обновлении!", reply_markup=main_menu())
+        
+    elif call.data == "buy_gift":
+        bot.send_message(call.message.chat.id, "🛒 Функция автопокупки готовится. Нам нужно привязать твой TON-кошелек и настроить смарт-контракт для GetGems.", reply_markup=main_menu())
+        
+    elif call.data == "sell_gift":
+        bot.send_message(call.message.chat.id, "💸 Выставление на продажу в разработке. Скоро я смогу сам выставлять твои NFT на маркетплейс.", reply_markup=main_menu())
+
     elif call.data == "help":
-        text = "📖 Инструкция:\n1. 'Узнать цену' - посмотреть стоимость подарка.\n2. 'Мои уведомления' - список подарков, за которыми я слежу.\n3. 'История покупок' - твой журнал.\n\nТакже ты можешь писать мне: 'цена plushpepe', чтобы быстро узнать цену."
+        text = (
+            "📖 Шпаргалка:\n"
+            "1. Узнать цену — смотрю floor price.\n"
+            "2. Уведомления — смотрю, за чем ты следишь.\n"
+            "3. История — твои прошлые покупки.\n"
+            "4. Кошелек/Купить/Продать — скоро подключим реальный блокчейн.\n\n"
+            "Можешь просто писать мне: 'цена plushpepe'."
+        )
         bot.send_message(call.message.chat.id, text, reply_markup=main_menu())
 
 def process_price_check(message):
     gift = message.text.strip().lower()
-    msg = bot.reply_to(message, f"Загружаю данные для {gift}...")
+    msg = bot.reply_to(message, f"Проверяю {gift}...")
     try:
         floor_price = tgp.get_floor(gift)
-        text = f"📦 Подарок: {gift}\n💰 Цена: {floor_price} GRAM\n\nДобавить в отслеживание?"
+        text = f"📦 Подарок: {gift}\n💰 Цена: {floor_price} GRAM\n\nБудем следить за ним?"
         markup = InlineKeyboardMarkup()
-        btn = InlineKeyboardButton("🔔 Добавить в отслеживание", callback_data=f"watch_{gift}")
+        btn = InlineKeyboardButton("🔔 Добавить в уведомления", callback_data=f"watch_{gift}")
         markup.add(btn)
         bot.edit_message_text(text, message.chat.id, msg.message_id, reply_markup=markup)
-    except Exception as e:
-        bot.edit_message_text(f"Ошибка: не удалось найти {gift}.", message.chat.id, msg.message_id)
+    except Exception:
+        bot.edit_message_text(f"Не нашел {gift}. Проверь название (всегда на английском).", message.chat.id, msg.message_id)
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('watch_'))
 def ask_target_price(call):
     bot.answer_callback_query(call.id)
     gift = call.data.split('_')[1]
-    msg = bot.send_message(call.message.chat.id, f"Напиши цену в GRAM, ниже которой я должен сообщить о падении (только цифры):")
+    msg = bot.send_message(call.message.chat.id, f"Напиши цену в GRAM, ниже которой я должен подать сигнал (только цифры):")
     bot.register_next_step_handler(msg, save_alert, gift)
 
 def save_alert(message, gift):
@@ -115,7 +152,7 @@ def save_alert(message, gift):
         c.execute("INSERT INTO watchlist (user_id, gift_name, target_price) VALUES (?, ?, ?)", (message.chat.id, gift, target))
         conn.commit()
         conn.close()
-        bot.reply_to(message, f"✅ Готово! Я сообщу, если {gift} упадет ниже {target} GRAM.", reply_markup=main_menu())
+        bot.reply_to(message, f"✅ Принял! Если {gift} упадет ниже {target} GRAM, я сразу напишу.", reply_markup=main_menu())
     except ValueError:
         bot.reply_to(message, "❌ Ошибка. Введи только число (например, 8500).", reply_markup=main_menu())
 
@@ -127,10 +164,10 @@ def show_alerts(message):
     conn.close()
     
     if not items:
-        bot.send_message(message.chat.id, "У тебя пока нет активных уведомлений.", reply_markup=main_menu())
+        bot.send_message(message.chat.id, "Список уведомлений пуст. Добавь что-нибудь!", reply_markup=main_menu())
         return
         
-    text = "🔔 Твои уведомления:\n"
+    text = "🔔 Твои цели:\n"
     for item in items:
         text += f"- {item[0]}: ниже {item[1]} GRAM\n"
     bot.send_message(message.chat.id, text, reply_markup=main_menu())
@@ -143,7 +180,7 @@ def show_purchases(message):
     conn.close()
     
     if not items:
-        bot.send_message(message.chat.id, "История покупок пуста. (Пока мы не настроили авто-покупку, она будет пустой).", reply_markup=main_menu())
+        bot.send_message(message.chat.id, "История покупок пуста. Мы еще ничего не покупали.", reply_markup=main_menu())
         return
         
     text = "🛒 Твои покупки:\n"
@@ -166,7 +203,7 @@ def background_monitor():
                 try:
                     current_price = tgp.get_floor(gift)
                     if current_price and current_price <= target:
-                        bot.send_message(user_id, f"🚨 ВНИМАНИЕ!\nПодарок {gift} упал до {current_price} GRAM!\nТвоя цель была {target} GRAM.")
+                        bot.send_message(user_id, f"🚨 БОСС, СИГНАЛ!\nПодарок {gift} упал до {current_price} GRAM!\nТвоя цель была {target} GRAM.")
                 except:
                     pass
         except Exception as e:
