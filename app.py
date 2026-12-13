@@ -15,11 +15,8 @@ from collections import defaultdict
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask
 
-# --- БИБЛИОТЕКИ AI ---
 from openai import OpenAI
 from ddgs import DDGS
-
-# --- БИБЛИОТЕКИ NFT ---
 from TelegramGifts import TelegramGifts
 from tonutils.clients import ToncenterClient
 from tonutils.contracts import WalletV4R2
@@ -31,17 +28,23 @@ ADMIN_ID = 7327524782
 WALLET_SEED = os.environ.get('WALLET_SEED', '')
 START_TIME = time.time()
 
-# Настройки AI (из твоего файла vasya.py)
 LLM_API_KEY = os.environ.get('LLM_API_KEY', os.environ.get('GROQ_API_KEY', ''))
 LLM_BASE_URL = os.environ.get('LLM_BASE_URL', 'https://api.groq.com/openai/v1')
 LLM_MODEL = os.environ.get('LLM_MODEL', 'qwen/qwen3.8-27b')
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
-gifts = TelegramGifts()
 WELCOME_IMG = "https://i.ibb.co/3WqXG6Z/plush-pepe.png"
 
-# ================= ПАМЯТЬ AI (ИЗ VASYA.PY) =================
+# ЛЕНИВАЯ ЗАГРУЗКА NFT (решает проблему зависания на Render)
+gifts = None
+def get_gifts():
+    global gifts
+    if gifts is None:
+        gifts = TelegramGifts()
+    return gifts
+
+# ================= ПАМЯТЬ AI =================
 DATA_FILE = "ai_memory.json"
 MAX_HISTORY = 30
 MAX_FACTS = 20
@@ -49,7 +52,7 @@ MAX_FACTS = 20
 user_histories = defaultdict(list)
 user_facts = defaultdict(list)
 user_rules = defaultdict(str)
-user_states = {} # Режимы работы (ai_chat, waiting_note и т.д.)
+user_states = {} 
 
 BASE_SYSTEM_PROMPT = """
 Ты — Вася, личный AI-помощник Босса в Telegram.
@@ -100,7 +103,6 @@ def ask_ai(user_text):
     history = user_histories[ADMIN_ID]
     history.append({"role": "user", "content": user_text})
     
-    # Обрезаем историю
     if len(history) > MAX_HISTORY: del history[:-MAX_HISTORY]
 
     messages = [{"role": "system", "content": build_system_prompt()}] + history
@@ -123,8 +125,7 @@ def search_web(query):
     try:
         with DDGS() as ddgs:
             results = list(ddgs.text(query, max_results=3, region="ru-ru"))
-            if not results:
-                return "Ничего не нашел."
+            if not results: return "Ничего не нашел."
             text = f"🔍 **Результаты поиска по «{query}»:**\n\n"
             for i, res in enumerate(results, 1):
                 text += f"{i}. **{res.get('title')}**\n{res.get('body')}\n🔗 {res.get('href')}\n\n"
@@ -137,14 +138,11 @@ def generate_image(prompt):
         encoded = quote(prompt)
         url = f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true&model=flux"
         r = requests.get(url, timeout=60)
-        if r.status_code == 200:
-            return r.content
+        if r.status_code == 200: return r.content
         return None
-    except Exception:
-        return None
+    except Exception: return None
 
 def extract_facts(user_text, reply):
-    # Упрощенное извлечение фактов (можно расширить)
     if any(word in user_text.lower() for word in ["меня зовут", "я из", "мне лет"]):
         fact = f"Босс сказал: {user_text}"
         if fact not in user_facts[ADMIN_ID]:
@@ -183,7 +181,7 @@ def get_fast_balance():
 def main_menu():
     m = InlineKeyboardMarkup(row_width=2)
     m.add(
-        InlineKeyboardButton("🧠 AI-Помощник (Вася)", callback_data="menu_ai"),
+        InlineKeyboardButton("🧠 AI-Помощник", callback_data="menu_ai"),
         InlineKeyboardButton("🕵️‍♂️ NFT & Крипта", callback_data="menu_nft"),
         InlineKeyboardButton("📝 Мои Заметки", callback_data="menu_notes"),
         InlineKeyboardButton("🛠️ Утилиты", callback_data="menu_tools")
@@ -203,7 +201,6 @@ def nft_menu():
     m = InlineKeyboardMarkup(row_width=2)
     m.add(
         InlineKeyboardButton("📊 Анализ", callback_data="price"),
-        InlineKeyboardButton("🔍 Поиск", callback_data="search_deals"),
         InlineKeyboardButton("💼 Кошелёк", callback_data="wallet"),
         InlineKeyboardButton("⬅️ Назад", callback_data="back_to_main")
     )
@@ -221,7 +218,6 @@ def notes_menu():
 def tools_menu():
     m = InlineKeyboardMarkup(row_width=2)
     m.add(
-        InlineKeyboardButton("📊 Сводка дня", callback_data="daily_summary"),
         InlineKeyboardButton("🕵️‍♂️ Отладка", callback_data="debug_mode"),
         InlineKeyboardButton("⬅️ Назад", callback_data="back_to_main")
     )
@@ -236,16 +232,14 @@ def start_msg(message):
         "👑 **МУЛЬТИ-АССИСТЕНТ** 👑\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "🤖 Приветствую, Босс. Выбери раздел:\n"
-        "🧠 **AI** — поболтать с Васей, поиск, картинки\n"
+        "🧠 **AI** — поболтать с Васей\n"
         "🕵️‍♂️ **NFT** — торговля и аналитика\n"
         "📝 **Заметки** — пароли и тексты"
     )
-    try:
-        bot.send_photo(message.chat.id, WELCOME_IMG, caption=caption, parse_mode="Markdown", reply_markup=main_menu())
-    except:
-        bot.send_message(message.chat.id, caption, parse_mode="Markdown", reply_markup=main_menu())
+    try: bot.send_photo(message.chat.id, WELCOME_IMG, caption=caption, parse_mode="Markdown", reply_markup=main_menu())
+    except: bot.send_message(message.chat.id, caption, parse_mode="Markdown", reply_markup=main_menu())
 
-# ================= ОБРАБОТЧИК ТЕКСТА (AI РЕЖИМ) =================
+# ================= ОБРАБОТЧИК ТЕКСТА =================
 @bot.message_handler(func=lambda message: True)
 def handle_text(message):
     if message.from_user.id != ADMIN_ID: return
@@ -253,7 +247,6 @@ def handle_text(message):
     if user_states.get(ADMIN_ID) == "ai_chat":
         text = message.text.strip()
         
-        # Проверка на поиск
         if text.lower().startswith(("найди ", "поиск ", "погугли ")):
             query = text.split(" ", 1)[1]
             msg = bot.reply_to(message, "🔍 *Ищу в интернете...*", parse_mode="Markdown")
@@ -261,7 +254,6 @@ def handle_text(message):
             bot.edit_message_text(res, message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=ai_menu())
             return
             
-        # Проверка на картинку
         if text.lower().startswith(("нарисуй ", "сгенерируй ")):
             prompt = text.split(" ", 1)[1]
             msg = bot.reply_to(message, "🎨 *Рисую...*", parse_mode="Markdown")
@@ -269,11 +261,9 @@ def handle_text(message):
             if img_bytes:
                 bot.delete_message(message.chat.id, msg.message_id)
                 bot.send_photo(message.chat.id, img_bytes, caption=f"🎨 {prompt}", reply_markup=ai_menu())
-            else:
-                bot.edit_message_text("❌ Не смог сгенерировать картинку.", message.chat.id, msg.message_id, reply_markup=ai_menu())
+            else: bot.edit_message_text("❌ Не смог сгенерировать картинку.", message.chat.id, msg.message_id, reply_markup=ai_menu())
             return
 
-        # Обычный диалог с AI
         msg = bot.reply_to(message, "🧠 *Думаю...*", parse_mode="Markdown")
         def process_ai():
             reply = ask_ai(text)
@@ -292,8 +282,7 @@ def handle_text(message):
             conn.commit()
             conn.close()
             bot.reply_to(message, f"✅ Заметка **{title}** сохранена!", parse_mode="Markdown", reply_markup=notes_menu())
-        except:
-            bot.reply_to(message, "❌ Ошибка формата. Пиши так: `Название: текст`", reply_markup=notes_menu())
+        except: bot.reply_to(message, "❌ Ошибка формата. Пиши так: `Название: текст`", reply_markup=notes_menu())
     else:
         bot.reply_to(message, "🤖 Я не понял. Нажми /start, чтобы открыть меню.")
 
@@ -310,15 +299,7 @@ def handler(call):
         
     elif call.data == "menu_ai":
         user_states[ADMIN_ID] = "ai_chat"
-        bot.edit_message_text(
-            "🧠 **РЕЖИМ AI АКТИВЕН (Вася)**\n\n"
-            "Просто пиши мне. Я помню наш диалог и факты о тебе.\n\n"
-            "🔹 *Примеры:*\n"
-            "«найди курсы биткоина»\n"
-            "«нарисуй кота в космосе»\n"
-            "«меня зовут Босс, я из Москвы»", 
-            call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu()
-        )
+        bot.edit_message_text("🧠 **РЕЖИМ AI АКТИВЕН (Вася)**\n\nПросто пиши мне. Я помню наш диалог и факты о тебе.\n\n🔹 *Примеры:*\n«найди курсы биткоина»\n«нарисуй кота в космосе»", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu())
     elif call.data == "ai_clear_hist":
         user_histories[ADMIN_ID] = []
         save_ai_memory()
@@ -337,16 +318,13 @@ def handler(call):
         user_states[ADMIN_ID] = "menu"
         bot.edit_message_text("🛠️ **УТИЛИТЫ**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tools_menu())
 
-    # --- NFT ---
     elif call.data == "wallet":
         msg = bot.send_message(call.message.chat.id, "⏳ *Соединяюсь с блокчейном...*", parse_mode="Markdown")
         threading.Thread(target=lambda: bot.edit_message_text(get_fast_balance(), call.message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=nft_menu())).start()
 
-    # --- ЗАМЕТКИ ---
     elif call.data == "add_note":
         user_states[ADMIN_ID] = "waiting_note"
         msg = bot.send_message(call.message.chat.id, "✍️ **Введи название и текст через двоеточие.**\nНапример: `Пароль от Steam: 12345`")
-        # Регистрация шага убрана, так как обрабатывается в handle_text по user_states
     elif call.data == "view_notes":
         conn = get_db()
         c = conn.cursor()
@@ -358,11 +336,57 @@ def handler(call):
         for n in notes: text += f"🔹 **{n[0]}** ({n[2]})\n`{n[1]}`\n\n"
         bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=notes_menu())
 
-    # --- УТИЛИТЫ ---
     elif call.data == "debug_mode":
         uptime = int(time.time() - START_TIME)
         text = f"🕵️‍♂️ **ОТЛАДКА**\n⏱ Аптайм: `{uptime} сек`\n🐍 Python: `{os.sys.version.split()[0]}`\n🧠 AI: `{'Вкл' if LLM_API_KEY else 'Выкл'}`"
         bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tools_menu())
+
+    # ЛЕНИВАЯ ЗАГРУЗКА NFT
+    elif call.data == "price":
+        msg = bot.send_message(call.message.chat.id, "⏳ *Инициализирую базу NFT (это займет 10-20 сек при первом запуске)...*", parse_mode="Markdown")
+        def load_nft():
+            try:
+                g = get_gifts() # Загружаем базу
+                bot.edit_message_text("✅ База NFT готова! Введи название коллекции (например: `plushpepe`):", call.message.chat.id, msg.message_id, parse_mode="Markdown")
+                bot.register_next_step_handler(msg, process_price)
+            except Exception as e:
+                bot.edit_message_text(f"❌ Ошибка загрузки базы NFT: {e}", call.message.chat.id, msg.message_id, reply_markup=nft_menu())
+        threading.Thread(target=load_nft).start()
+
+# ================= NFT ЛОГИКА =================
+def process_price(message):
+    g = message.text.strip().lower()
+    bot.send_chat_action(message.chat.id, 'typing')
+    msg = bot.reply_to(message, f"📡 *Сканирую все маркеты на `{g}`...*", parse_mode="Markdown")
+    try:
+        gift = get_gifts().get_gift(g)
+        if not gift:
+            bot.edit_message_text(f"❌ Коллекция `{g}` не найдена.", message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+            return
+
+        name = gift.get('name', g) if isinstance(gift, dict) else getattr(gift, 'full_name', g)
+        prices = gift.get('prices', {}) if isinstance(gift, dict) else {}
+        
+        text = f"📦 **КОЛЛЕКЦИЯ: {name.upper()}**\n━━━━━━━━━━━━━━━━━━━━━━\n"
+        best_price = float('inf')
+        best_market = ""
+        
+        p_getgems, p_portals, p_tgmrkt, p_fragment = prices.get('getgems_price'), prices.get('portals_price'), prices.get('tgmrkt_price'), prices.get('fragment_price')
+        if p_getgems: text += f"🟢 GetGems:  `{p_getgems} GRAM`\n"; best_price, best_market = (float(p_getgems), "GetGems") if float(p_getgems) < best_price else (best_price, best_market)
+        if p_portals: text += f"🟣 Portals:  `{p_portals} GRAM`\n"; best_price, best_market = (float(p_portals), "Portals") if float(p_portals) < best_price else (best_price, best_market)
+        if p_tgmrkt: text += f"🔵 TGMrkt:  `{p_tgmrkt} GRAM`\n"; best_price, best_market = (float(p_tgmrkt), "TGMrkt") if float(p_tgmrkt) < best_price else (best_price, best_market)
+        if p_fragment: text += f"🟠 Fragment: `{p_fragment} GRAM`\n"; best_price, best_market = (float(p_fragment), "Fragment") if float(p_fragment) < best_price else (best_price, best_market)
+
+        if best_market: text += f"\n🏆 **ЛУЧШАЯ ЦЕНА: {best_price} GRAM ({best_market})**"
+
+        slug = g.lower().replace(' ', '-')
+        markup = InlineKeyboardMarkup(row_width=2)
+        markup.add(InlineKeyboardButton("🟢 GetGems", url=f"https://getgems.io/gifts-collection/{slug}"), InlineKeyboardButton("🟣 Portals", url="https://t.me/portals"))
+        markup.add(InlineKeyboardButton("🔵 TGMrkt (MRKT)", url="https://mrkt.land"), InlineKeyboardButton("🟠 Fragment", url=f"https://fragment.com/gifts/{slug}"))
+        markup.add(InlineKeyboardButton("⬅️ Назад", callback_data="menu_nft"))
+        bot.edit_message_text(text, message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=markup)
+    except Exception as e:
+        bot.edit_message_text(f"❌ Ошибка: {e}", message.chat.id, msg.message_id, reply_markup=nft_menu())
 
 # ================= ЗАПУСК =================
 def run_bot():
