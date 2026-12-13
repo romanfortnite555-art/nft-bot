@@ -4,7 +4,7 @@ import telebot
 import telegram_gifts_price as tgp
 from flask import Flask
 
-TOKEN = os.environ.get('9096623756:AAEdoOLtYMt-pgoVT8a4x2OAOAhF5_rFyBQ')
+TOKEN = '9096623756:AAEdoOLtYMt-pgoVT8a4x2OAOAhF5_rFyBQ'
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 
