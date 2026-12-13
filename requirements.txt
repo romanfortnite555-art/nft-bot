@@ -1,5 +1,8 @@
 pyTelegramBotAPI
-telegram-gifts-price
 Flask
+TelegramGifts
+matplotlib
+pillow
 tonutils
 ton-core
+requests
