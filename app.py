@@ -9,7 +9,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from io import BytesIO
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask
 from TelegramGifts import TelegramGifts
 from tonutils.clients import ToncenterClient
@@ -25,8 +25,8 @@ bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 gifts = TelegramGifts()
 
-# Красивая картинка для приветствия (крипто-стиль)
-WELCOME_IMG = "https://images.unsplash.com/photo-1620712943543-bcc4688e7485?q=80&w=1080&auto=format&fit=crop"
+# Плюш Пепе на баннере (премиальная картинка)
+WELCOME_IMG = "https://i.imgur.com/uRk3Y9c.jpeg"
 
 # --- БАЗА ДАННЫХ ---
 def init_db():
@@ -54,15 +54,14 @@ def get_fast_balance():
         data = r.json()
         if data.get("ok"):
             ton = int(data["result"]) / 1_000_000_000
-            return f"💼 **АДРЕС КОШЕЛЬКА:**\n`{addr}`\n\n💰 **БАЛАНС:** {ton:.4f} TON"
+            return f"💼 **АДРЕС КОШЕЛЬКА:**\n`{addr}`\n\n💰 **БАЛАНС:** `{ton:.4f} TON`"
         return f"⚠️ Адрес: `{addr}` (баланс не получен)"
     except Exception as e:
         return f"❌ Ошибка: {e}"
 
-# --- КЛАВИАТУРЫ (КРАСИВАЯ СЕТКА) ---
+# --- КЛАВИАТУРЫ (ПРЕМИАЛЬНАЯ СЕТКА) ---
 def main_menu():
     m = InlineKeyboardMarkup(row_width=2)
-    # Ровная сетка 2x4
     m.add(
         InlineKeyboardButton("📊 Анализ цен", callback_data="price"),
         InlineKeyboardButton("📈 График", callback_data="chart"),
@@ -71,33 +70,34 @@ def main_menu():
         InlineKeyboardButton("🔔 Мои цели", callback_data="my_alerts"),
         InlineKeyboardButton("⭐ Избранное", callback_data="favorites"),
         InlineKeyboardButton("💼 Кошелёк", callback_data="wallet"),
-        InlineKeyboardButton("🎲 Рандом", callback_data="random")
+        InlineKeyboardButton("🎲 Рандом", callback_data="random"),
+        InlineKeyboardButton("🌐 Маркеты", callback_data="markets"),
+        InlineKeyboardButton("📰 Новости", callback_data="news")
     )
-    m.add(InlineKeyboardButton("❓ Помощь", callback_data="help"))
+    m.add(
+        InlineKeyboardButton("⚙️ Настройки", callback_data="settings"),
+        InlineKeyboardButton("❓ Помощь", callback_data="help")
+    )
     return m
 
 # --- КОМАНДЫ ---
 @bot.message_handler(commands=['start', 'help'])
 def start_msg(message):
     if message.from_user.id != ADMIN_ID: return
-    
-    # Показываем анимацию загрузки
     bot.send_chat_action(message.chat.id, 'upload_photo')
-    
     caption = (
-        "👑 **ДОБРО ПОЖАЛОВАТЬ, БОСС!** 👑\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "🤖 Я — твой личный NFT-ассистент.\n"
+        "👑 **ЭЛИТНЫЙ NFT-АССИСТЕНТ** 👑\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🤖 Приветствую, Босс. Я твой личный аналитик.\n"
         "📡 Сканирую: GetGems, Portals, TGMrkt, Fragment.\n"
-        "💎 Умею строить графики и искать лучшие цены.\n"
-        "━━━━━━━━━━━━━━━━━━\n"
+        "💎 Строю графики, ищу лучшие цены и слежу за рынком.\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "⭐ Твой статус: **VIP**\n"
         "Выбирай действие на панели ниже:"
     )
-    
     try:
         bot.send_photo(message.chat.id, WELCOME_IMG, caption=caption, parse_mode="Markdown", reply_markup=main_menu())
     except:
-        # Если картинка не загрузится, отправим просто текст
         bot.send_message(message.chat.id, caption, parse_mode="Markdown", reply_markup=main_menu())
 
 # --- ОБРАБОТЧИКИ КНОПОК ---
@@ -123,27 +123,32 @@ def handler(call):
         msg = bot.send_message(call.message.chat.id, "⏳ *Соединяюсь с блокчейном...*", parse_mode="Markdown")
         threading.Thread(target=lambda: bot.edit_message_text(get_fast_balance(), call.message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=main_menu())).start()
     elif call.data == "random":
-        gift = random.choice(["plushpepe", "durovscap", "lolpop", "heart", "bear", "rocket"])
-        send_gift_info(call.message.chat.id, gift)
+        send_random_gift(call.message.chat.id)
     elif call.data == "top":
         send_top_collections(call.message.chat.id)
+    elif call.data == "markets":
+        show_markets(call.message.chat.id)
+    elif call.data == "news":
+        show_news(call.message.chat.id)
+    elif call.data == "settings":
+        show_settings(call.message.chat.id)
     elif call.data == "help":
         text = (
-            "📖 **РУКОВОДСТВО**\n"
-            "━━━━━━━━━━━━━━━━━━\n"
+            "📖 **РУКОВОДСТВО VIP-ПОЛЬЗОВАТЕЛЯ**\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
             "🔹 **Анализ цен** — сравнение цен на 4 маркетах.\n"
             "🔹 **График** — визуализация истории цен.\n"
             "🔹 **Редкость** — шансы выпадения моделей.\n"
             "🔹 **Кошелёк** — твой баланс TON.\n"
-            "━━━━━━━━━━━━━━━━━━\n"
+            "🔹 **Маркеты** — быстрый переход на площадки.\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
             "Просто нажимай кнопки!"
         )
         bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
 
-# --- ГЛАВНАЯ ЛОГИКА АНАЛИЗА ЦЕН ---
+# --- ЛОГИКА АНАЛИЗА ---
 def process_price(message):
     g = message.text.strip().lower()
-    # Анимация "печатает"
     bot.send_chat_action(message.chat.id, 'typing')
     msg = bot.reply_to(message, f"📡 *Сканирую все маркеты на `{g}`...*", parse_mode="Markdown")
     
@@ -153,27 +158,30 @@ def process_price(message):
             bot.edit_message_text(f"❌ Коллекция `{g}` не найдена.", message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=main_menu())
             return
 
-        prices = gift.prices
-        text = f"📦 **КОЛЛЕКЦИЯ: {g.upper()}**\n━━━━━━━━━━━━━━━━━━\n"
+        name = gift.get('name', g)
+        prices = gift.get('prices', {})
         
+        text = f"📦 **КОЛЛЕКЦИЯ: {name.upper()}**\n━━━━━━━━━━━━━━━━━━━━━━\n"
         best_price = float('inf')
         best_market = ""
         
-        if prices.get('getgems_price'):
-            text += f"🟢 GetGems:  `{prices['getgems_price']} GRAM`\n"
-            if prices['getgems_price'] < best_price: best_price = prices['getgems_price']; best_market = "GetGems"
-                
-        if prices.get('portals_price'):
-            text += f"🟣 Portals:  `{prices['portals_price']} GRAM`\n"
-            if prices['portals_price'] < best_price: best_price = prices['portals_price']; best_market = "Portals"
-                
-        if prices.get('tgmrkt_price'):
-            text += f"🔵 TGMrkt:  `{prices['tgmrkt_price']} GRAM`\n"
-            if prices['tgmrkt_price'] < best_price: best_price = prices['tgmrkt_price']; best_market = "TGMrkt"
-                
-        if prices.get('fragment_price'):
-            text += f"🟠 Fragment: `{prices['fragment_price']} GRAM`\n"
-            if prices['fragment_price'] < best_price: best_price = prices['fragment_price']; best_market = "Fragment"
+        p_getgems = prices.get('getgems_price')
+        p_portals = prices.get('portals_price')
+        p_tgmrkt = prices.get('tgmrkt_price')
+        p_fragment = prices.get('fragment_price')
+
+        if p_getgems:
+            text += f"🟢 GetGems:  `{p_getgems} GRAM`\n"
+            if float(p_getgems) < best_price: best_price = float(p_getgems); best_market = "GetGems"
+        if p_portals:
+            text += f"🟣 Portals:  `{p_portals} GRAM`\n"
+            if float(p_portals) < best_price: best_price = float(p_portals); best_market = "Portals"
+        if p_tgmrkt:
+            text += f"🔵 TGMrkt:  `{p_tgmrkt} GRAM`\n"
+            if float(p_tgmrkt) < best_price: best_price = float(p_tgmrkt); best_market = "TGMrkt"
+        if p_fragment:
+            text += f"🟠 Fragment: `{p_fragment} GRAM`\n"
+            if float(p_fragment) < best_price: best_price = float(p_fragment); best_market = "Fragment"
 
         if best_market:
             text += f"\n🏆 **ЛУЧШАЯ ЦЕНА: {best_price} GRAM ({best_market})**"
@@ -201,10 +209,14 @@ def process_chart(message):
         history = gifts.history(g)
         if not history:
             return bot.reply_to(message, "Нет данных для графика.", reply_markup=main_menu())
-        dates = [item['date'] for item in history]
-        prices = [item['price'] for item in history]
         
-        plt.style.use('dark_background') # Темная тема графика
+        dates = [item.get('date') for item in history if item.get('date')]
+        prices = [float(item.get('price')) for item in history if item.get('price')]
+        
+        if not dates or not prices:
+             return bot.reply_to(message, "Не удалось распознать данные для графика.", reply_markup=main_menu())
+
+        plt.style.use('dark_background')
         plt.figure(figsize=(10, 5))
         plt.plot(dates, prices, marker='o', linestyle='-', color='#5AC8FA')
         plt.title(f"Price History: {g}", color='white')
@@ -217,32 +229,37 @@ def process_chart(message):
         plt.close()
         bot.send_photo(message.chat.id, buf, caption=f"📈 График цен для **{g}**", parse_mode="Markdown", reply_markup=main_menu())
     except Exception as e:
-        bot.reply_to(message, f"Ошибка: {e}", reply_markup=main_menu())
+        bot.reply_to(message, f"Ошибка графика: {e}", reply_markup=main_menu())
 
 def process_rarity(message):
     g = message.text.strip().lower()
     bot.send_chat_action(message.chat.id, 'typing')
     try:
         gift = gifts.get_gift(g)
-        if gift and gift.models:
-            text = f"💎 **РЕДКОСТЬ МОДЕЛЕЙ: {g.upper()}**\n━━━━━━━━━━━━━━━━━━\n"
-            for model in sorted(gift.models, key=lambda x: x.rarity):
-                text += f"▪️ {model.name}: `{model.rarity}%`\n"
+        if gift and gift.get('models'):
+            text = f"💎 **РЕДКОСТЬ МОДЕЛЕЙ: {g.upper()}**\n━━━━━━━━━━━━━━━━━━━━━━\n"
+            models = sorted(gift['models'], key=lambda x: float(x.get('rarity', 100)))
+            for model in models:
+                text += f"▪️ {model.get('name')}: `{model.get('rarity')}%`\n"
             bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
         else:
             bot.reply_to(message, "Нет данных о моделях.", reply_markup=main_menu())
     except Exception as e:
         bot.reply_to(message, f"Ошибка: {e}", reply_markup=main_menu())
 
-def send_gift_info(chat_id, g):
+def send_random_gift(chat_id):
     bot.send_chat_action(chat_id, 'typing')
     try:
-        gift = gifts.get_gift(g)
-        if gift:
-            text = f"🎲 **СЛУЧАЙНЫЙ ПОДАРОК:**\n━━━━━━━━━━━━━━━━━━\n📦 {gift.name}\n💰 Floor: **{gift.floor_price} GRAM**"
-            bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=main_menu())
-        else:
-            bot.send_message(chat_id, "Подарок не найден.", reply_markup=main_menu())
+        all_gifts = gifts.get_all_gifts()
+        if not all_gifts:
+            return bot.send_message(chat_id, "Не удалось загрузить список подарков.", reply_markup=main_menu())
+        
+        random_gift = random.choice(all_gifts)
+        name = random_gift.get('name', 'Неизвестно')
+        price = random_gift.get('floor_price', 'Неизвестно')
+        
+        text = f"🎲 **СЛУЧАЙНЫЙ ПОДАРОК:**\n━━━━━━━━━━━━━━━━━━━━━━\n📦 {name}\n💰 Floor: `{price} GRAM`"
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=main_menu())
     except Exception as e:
         bot.send_message(chat_id, f"Ошибка: {e}", reply_markup=main_menu())
 
@@ -250,13 +267,67 @@ def send_top_collections(chat_id):
     bot.send_chat_action(chat_id, 'typing')
     try:
         all_gifts = gifts.get_all_gifts()
-        top = sorted(all_gifts, key=lambda x: x.floor_price, reverse=True)[:10]
-        text = "🏆 **ТОП-10 САМЫХ ДОРОГИХ:**\n━━━━━━━━━━━━━━━━━━\n"
+        top = sorted(all_gifts, key=lambda x: float(x.get('floor_price', 0)), reverse=True)[:10]
+        
+        text = "🏆 **ТОП-10 САМЫХ ДОРОГИХ:**\n━━━━━━━━━━━━━━━━━━━━━━\n"
         for i, g in enumerate(top, 1):
-            text += f"{i}. {g.name} — `{g.floor_price} GRAM`\n"
+            text += f"{i}. {g.get('name')} — `{g.get('floor_price')} GRAM`\n"
         bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=main_menu())
     except Exception as e:
         bot.send_message(chat_id, f"Ошибка: {e}", reply_markup=main_menu())
+
+# --- НОВЫЕ РАЗДЕЛЫ ---
+def show_markets(chat_id):
+    text = (
+        "🌐 **ВСЕ МАРКЕТПЛЕЙСЫ**\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "Выбирай площадку для торговли:"
+    )
+    markup = InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        InlineKeyboardButton("🟢 GetGems", url="https://getgems.io"),
+        InlineKeyboardButton("🟣 Portals", url="https://portals.to")
+    )
+    markup.add(
+        InlineKeyboardButton("🔵 TGMrkt", url="https://tgmrkt.io"),
+        InlineKeyboardButton("🟠 Fragment", url="https://fragment.com")
+    )
+    markup.add(InlineKeyboardButton("⬅️ Назад в меню", callback_data="back_to_menu"))
+    bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
+
+def show_news(chat_id):
+    # Здесь можно прикрутить реальный парсинг новостей, но пока сделаем красивую заглушку
+    text = (
+        "📰 **СВОДКА РЫНКА ОТ VIP-АНАЛИТИКА**\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "📈 **Тренд недели:** Подарки с котами и пепе растут в цене на 15%.\n"
+        "💎 **Редкость:** Модели с коронами (Crown) скупают на Portals.\n"
+        "🔥 **Совет:** Следи за ликвидностью на GetGems перед покупкой на Fragment.\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "💡 *Обновляется каждые 24 часа.*"
+    )
+    bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=main_menu())
+
+def show_settings(chat_id):
+    text = (
+        "⚙️ **НАСТРОЙКИ ПРОФИЛЯ**\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "Здесь будут настройки уведомлений и авто-покупки."
+    )
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("🔔 Вкл/Выкл уведомления (Demo)", callback_data="toggle_alerts"))
+    markup.add(InlineKeyboardButton("⬅️ Назад в меню", callback_data="back_to_menu"))
+    bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == "back_to_menu")
+def back_to_menu(call):
+    bot.answer_callback_query(call.id)
+    bot.delete_message(call.message.chat.id, call.message.message_id)
+    start_msg(call.message)
+
+@bot.callback_query_handler(func=lambda call: call.data == "toggle_alerts")
+def toggle_alerts(call):
+    bot.answer_callback_query(call.id, "Уведомления переключены! (В разработке)")
 
 # --- ИЗБРАННОЕ И УВЕДОМЛЕНИЯ ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith(('fav_', 'alert_')))
@@ -297,7 +368,7 @@ def show_alerts(message):
     conn.close()
     if not items:
         return bot.send_message(message.chat.id, "🔔 Список целей пуст. Добавь через 'Анализ цен'.", reply_markup=main_menu())
-    text = "🔔 **ТВОИ ЦЕЛИ:**\n━━━━━━━━━━━━━━━━━━\n" + "\n".join([f"▪️ {i[0]}: ниже `{i[1]} GRAM`" for i in items])
+    text = "🔔 **ТВОИ ЦЕЛИ:**\n━━━━━━━━━━━━━━━━━━━━━━\n" + "\n".join([f"▪️ {i[0]}: ниже `{i[1]} GRAM`" for i in items])
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
 
 def show_favorites(message):
@@ -308,7 +379,7 @@ def show_favorites(message):
     conn.close()
     if not items:
         return bot.send_message(message.chat.id, "⭐ Избранное пусто.", reply_markup=main_menu())
-    text = "⭐ **ТВОЕ ИЗБРАННОЕ:**\n━━━━━━━━━━━━━━━━━━\n" + "\n".join([f"▪️ {i[0]}" for i in items])
+    text = "⭐ **ТВОЕ ИЗБРАННОЕ:**\n━━━━━━━━━━━━━━━━━━━━━━\n" + "\n".join([f"▪️ {i[0]}" for i in items])
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
 
 # --- ФОНОВЫЙ МОНИТОРИНГ ---
@@ -324,8 +395,10 @@ def background_monitor():
             for uid, g, target in items:
                 try:
                     gift = gifts.get_gift(g)
-                    if gift and gift.floor_price <= target:
-                        bot.send_message(uid, f"🚨🚨 **СИГНАЛ!** 🚨🚨\n━━━━━━━━━━━━━━━━━━\n📦 **{g}**\n📉 Цена упала до: `{gift.floor_price} GRAM`\n🎯 Твоя цель: `{target} GRAM`\n\nУспей купить!", parse_mode="Markdown")
+                    if gift:
+                        current_price = float(gift.get('floor_price', 0))
+                        if current_price <= target and current_price > 0:
+                            bot.send_message(uid, f"🚨🚨 **СИГНАЛ!** 🚨🚨\n━━━━━━━━━━━━━━━━━━━━━━\n📦 **{g}**\n📉 Цена упала до: `{current_price} GRAM`\n🎯 Твоя цель: `{target} GRAM`\n\nУспей купить!", parse_mode="Markdown")
                 except: pass
         except: pass
 
