@@ -1,8 +1,6 @@
 pyTelegramBotAPI
 Flask
 TelegramGifts
-matplotlib
-pillow
 tonutils
 ton-core
 requests
