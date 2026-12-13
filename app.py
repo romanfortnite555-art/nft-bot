@@ -20,6 +20,8 @@ from ton_core import to_amount, NetworkGlobalID
 TOKEN = '9096623756:AAEdoOLtYMt-pgoVT8a4x2OAOAhF5_rFyBQ'
 ADMIN_ID = 7327524782
 WALLET_SEED = os.environ.get('WALLET_SEED', '')
+# Для приема платежей (получить в @CryptoBot)
+CRYPTO_PAY_TOKEN = os.environ.get('CRYPTO_PAY_TOKEN', '') 
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
@@ -32,9 +34,8 @@ def init_db():
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT UNIQUE)''')
     c.execute('''CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT, target_price REAL)''')
-    # Таблица для настроек интерфейса
     c.execute('''CREATE TABLE IF NOT EXISTS settings 
-                 (user_id INTEGER PRIMARY KEY, greeting TEXT, e_price TEXT, e_wallet TEXT, e_chart TEXT, e_calc TEXT)''')
+                 (user_id INTEGER PRIMARY KEY, greeting TEXT, e_price TEXT, e_wallet TEXT, e_chart TEXT, e_calc TEXT, e_search TEXT)''')
     conn.commit()
     conn.close()
 init_db()
@@ -42,20 +43,20 @@ init_db()
 def get_db():
     return sqlite3.connect('nft_bot.db', check_same_thread=False)
 
-# --- ПОЛУЧЕНИЕ НАСТРОЕК ---
+# --- НАСТРОЙКИ ---
 DEFAULT_SETTINGS = {
     "greeting": "ЭЛИТНЫЙ NFT-АССИСТЕНТ",
-    "e_price": "📊", "e_wallet": "💼", "e_chart": "📈", "e_calc": "🧮"
+    "e_price": "📊", "e_wallet": "💼", "e_chart": "📈", "e_calc": "🧮", "e_search": "🔍"
 }
 
 def get_setting(key):
     conn = get_db()
     c = conn.cursor()
-    c.execute("SELECT greeting, e_price, e_wallet, e_chart, e_calc FROM settings WHERE user_id=?", (ADMIN_ID,))
+    c.execute("SELECT greeting, e_price, e_wallet, e_chart, e_calc, e_search FROM settings WHERE user_id=?", (ADMIN_ID,))
     row = c.fetchone()
     conn.close()
     if row:
-        keys = ["greeting", "e_price", "e_wallet", "e_chart", "e_calc"]
+        keys = ["greeting", "e_price", "e_wallet", "e_chart", "e_calc", "e_search"]
         return dict(zip(keys, row)).get(key, DEFAULT_SETTINGS[key])
     return DEFAULT_SETTINGS[key]
 
@@ -63,8 +64,7 @@ def save_setting(key, value):
     conn = get_db()
     c = conn.cursor()
     c.execute("INSERT OR IGNORE INTO settings (user_id) VALUES (?)", (ADMIN_ID,))
-    # Безопасное обновление конкретного поля
-    if key in ["greeting", "e_price", "e_wallet", "e_chart", "e_calc"]:
+    if key in ["greeting", "e_price", "e_wallet", "e_chart", "e_calc", "e_search"]:
         c.execute(f"UPDATE settings SET {key}=? WHERE user_id=?", (value, ADMIN_ID))
     conn.commit()
     conn.close()
@@ -88,45 +88,50 @@ def get_fast_balance():
 # --- КЛАВИАТУРЫ ---
 def main_menu():
     m = InlineKeyboardMarkup(row_width=2)
+    # Стилизованные кнопки (primary, success, danger)
     m.add(
-        InlineKeyboardButton(f"{get_setting('e_price')} Анализ цен", callback_data="price"),
-        InlineKeyboardButton(f"{get_setting('e_chart')} График", callback_data="chart"),
-        InlineKeyboardButton("💎 Редкость", callback_data="rarity"),
-        InlineKeyboardButton("🏆 Топ рынка", callback_data="top"),
-        InlineKeyboardButton("🔔 Мои цели", callback_data="my_alerts"),
-        InlineKeyboardButton("⭐ Избранное", callback_data="favorites"),
-        InlineKeyboardButton(f"{get_setting('e_wallet')} Кошелёк", callback_data="wallet"),
-        InlineKeyboardButton("🎲 Рандом", callback_data="random"),
-        InlineKeyboardButton(f"{get_setting('e_calc')} Калькулятор", callback_data="calc"),
-        InlineKeyboardButton("🌐 Маркеты", callback_data="markets"),
-        InlineKeyboardButton("⚙️ Пульт управления", callback_data="settings"),
-        InlineKeyboardButton("📖 Гид", callback_data="help")
+        InlineKeyboardButton(f"{get_setting('e_price')} Анализ цен", callback_data="price", style="primary"),
+        InlineKeyboardButton(f"{get_setting('e_search')} Поиск лотов", callback_data="search_deals", style="success"),
+        InlineKeyboardButton(f"{get_setting('e_chart')} График", callback_data="chart", style="primary"),
+        InlineKeyboardButton("💎 Редкость", callback_data="rarity", style="primary"),
+        InlineKeyboardButton("🏆 Топ рынка", callback_data="top", style="primary"),
+        InlineKeyboardButton("🔔 Мои цели", callback_data="my_alerts", style="primary"),
+        InlineKeyboardButton("⭐ Избранное", callback_data="favorites", style="primary"),
+        InlineKeyboardButton(f"{get_setting('e_wallet')} Кошелёк", callback_data="wallet", style="success"),
+        InlineKeyboardButton("🎲 Рандом", callback_data="random", style="primary"),
+        InlineKeyboardButton("💱 Конвертер", callback_data="converter", style="primary"),
+        InlineKeyboardButton(f"{get_setting('e_calc')} Калькулятор", callback_data="calc", style="primary"),
+        InlineKeyboardButton("💳 Пополнить", callback_data="deposit", style="success"),
+        InlineKeyboardButton("🌐 Маркеты", callback_data="markets", style="primary"),
+        InlineKeyboardButton("⚙️ Пульт управления", callback_data="settings", style="danger"),
+        InlineKeyboardButton("📖 Гид", callback_data="help", style="primary")
     )
     return m
 
 def settings_menu():
     m = InlineKeyboardMarkup(row_width=1)
     m.add(
-        InlineKeyboardButton("✏️ Изменить приветствие", callback_data="set_greeting"),
-        InlineKeyboardButton(f"📊 Эмодзи Анализа (Сейчас: {get_setting('e_price')})", callback_data="set_e_price"),
-        InlineKeyboardButton(f"💼 Эмодзи Кошелька (Сейчас: {get_setting('e_wallet')})", callback_data="set_e_wallet"),
-        InlineKeyboardButton(f"📈 Эмодзи Графика (Сейчас: {get_setting('e_chart')})", callback_data="set_e_chart"),
-        InlineKeyboardButton(f"🧮 Эмодзи Калькулятора (Сейчас: {get_setting('e_calc')})", callback_data="set_e_calc"),
-        InlineKeyboardButton("⬅️ Назад в меню", callback_data="back_to_menu")
+        InlineKeyboardButton("✏️ Изменить приветствие", callback_data="set_greeting", style="primary"),
+        InlineKeyboardButton(f"📊 Эмодзи Анализа (Сейчас: {get_setting('e_price')})", callback_data="set_e_price", style="primary"),
+        InlineKeyboardButton(f"🔍 Эмодзи Поиска (Сейчас: {get_setting('e_search')})", callback_data="set_e_search", style="primary"),
+        InlineKeyboardButton(f"💼 Эмодзи Кошелька (Сейчас: {get_setting('e_wallet')})", callback_data="set_e_wallet", style="primary"),
+        InlineKeyboardButton(f"📈 Эмодзи Графика (Сейчас: {get_setting('e_chart')})", callback_data="set_e_chart", style="primary"),
+        InlineKeyboardButton(f"🧮 Эмодзи Калькулятора (Сейчас: {get_setting('e_calc')})", callback_data="set_e_calc", style="primary"),
+        InlineKeyboardButton("⬅️ Назад в меню", callback_data="back_to_menu", style="danger")
     )
     return m
 
 # --- КОМАНДЫ ---
-@bot.message_handler(commands=['start', 'help'])
+@bot.message_handler(commands=['start'])
 def start_msg(message):
     if message.from_user.id != ADMIN_ID: return
     bot.send_chat_action(message.chat.id, 'upload_photo')
     caption = (
         f"👑 **{get_setting('greeting')}** 👑\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🤖 Приветствую, Босс. Я — твой личный центр управления NFT.\n"
+        "🤖 Приветствую, Босс. Я — твой центр управления NFT.\n"
         "📡 Сканирую: GetGems, Portals, TGMrkt, Fragment.\n"
-        "💎 Строю графики, считаю профит и слежу за рынком.\n"
+        "💎 Строю графики, ищу лучшие цены и слежу за рынком.\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "⭐ Твой статус: **VIP**\n"
         "Выбирай действие на панели ниже:"
@@ -136,39 +141,42 @@ def start_msg(message):
     except:
         bot.send_message(message.chat.id, caption, parse_mode="Markdown", reply_markup=main_menu())
 
-# --- ОБРАБОТЧИКИ КНОПОК ---
+# --- ОБРАБОТЧИКИ ---
 @bot.callback_query_handler(func=lambda call: True)
 def handler(call):
     bot.answer_callback_query(call.id)
     if call.from_user.id != ADMIN_ID: return
 
-    # --- КОРОТКИЕ ИНСТРУКЦИИ ---
     if call.data == "price":
-        msg = bot.send_message(call.message.chat.id, "📊 *Сканирую все маркеты.* Введи название коллекции на английском (например: `plushpepe`):", parse_mode="Markdown")
+        msg = bot.send_message(call.message.chat.id, "📊 *Сканирую все маркеты.* Введи название коллекции (например: `plushpepe`):", parse_mode="Markdown")
         bot.register_next_step_handler(msg, process_price)
+    elif call.data == "search_deals":
+        msg = bot.send_message(call.message.chat.id, "🔍 *Ищу лучшие предложения.* Введи коллекцию и максимальную цену через пробел (например: `plushpepe 8000`):", parse_mode="Markdown")
+        bot.register_next_step_handler(msg, process_search_deals)
     elif call.data == "chart":
-        msg = bot.send_message(call.message.chat.id, "📈 *Строю график цен.* Введи название коллекции на английском:", parse_mode="Markdown")
+        msg = bot.send_message(call.message.chat.id, "📈 *Строю график.* Введи название коллекции:", parse_mode="Markdown")
         bot.register_next_step_handler(msg, process_chart)
     elif call.data == "rarity":
-        msg = bot.send_message(call.message.chat.id, "💎 *Ищу редкие модели.* Введи название коллекции на английском:", parse_mode="Markdown")
+        msg = bot.send_message(call.message.chat.id, "💎 *Ищу редкие модели.* Введи название коллекции:", parse_mode="Markdown")
         bot.register_next_step_handler(msg, process_rarity)
+    elif call.data == "converter":
+        msg = bot.send_message(call.message.chat.id, "💱 *Конвертер.* Введи сумму и валюты (например: `1000 RUB USDT`):", parse_mode="Markdown")
+        bot.register_next_step_handler(msg, process_converter)
     elif call.data == "calc":
-        msg = bot.send_message(call.message.chat.id, "🧮 *Считаю профит.* Введи цену покупки и продажи в GRAM через пробел (например: `8000 10000`):", parse_mode="Markdown")
+        msg = bot.send_message(call.message.chat.id, "🧮 *Считаю профит.* Введи цену покупки и продажи (например: `8000 10000`):", parse_mode="Markdown")
         bot.register_next_step_handler(msg, process_calc)
-
-    # --- ПУЛЬТ УПРАВЛЕНИЯ ---
+    elif call.data == "deposit":
+        send_deposit_invoice(call.message.chat.id)
     elif call.data == "settings":
-        bot.send_message(call.message.chat.id, "⚙️ **ПУЛЬТ УПРАВЛЕНИЯ**\nЗдесь ты можешь настроить интерфейс под себя.", parse_mode="Markdown", reply_markup=settings_menu())
+        bot.send_message(call.message.chat.id, "⚙️ **ПУЛЬТ УПРАВЛЕНИЯ**", parse_mode="Markdown", reply_markup=settings_menu())
     elif call.data.startswith("set_"):
         key = call.data.replace("set_", "")
         if key == "greeting":
-            msg = bot.send_message(call.message.chat.id, "✏️ Напиши новый текст для приветствия бота:")
+            msg = bot.send_message(call.message.chat.id, "✏️ Напиши новый текст приветствия:")
             bot.register_next_step_handler(msg, save_custom_setting, key)
         else:
-            msg = bot.send_message(call.message.chat.id, "Отправь мне **один эмодзи**, который хочешь поставить:")
+            msg = bot.send_message(call.message.chat.id, "Отправь мне **один эмодзи**:")
             bot.register_next_step_handler(msg, save_custom_setting, key)
-
-    # --- ССЫЛКИ И СТАТИСТИКА ---
     elif call.data == "my_alerts":
         show_alerts(call.message)
     elif call.data == "favorites":
@@ -183,12 +191,7 @@ def handler(call):
     elif call.data == "markets":
         show_markets(call.message.chat.id)
     elif call.data == "help":
-        text = (
-            "📖 **ГИД ПО БОТУ**\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "Нажимай на кнопки, и я буду писать короткую инструкцию прямо в чате. \n"
-            "Настройки эмодзи можно поменять в **Пульте управления**."
-        )
+        text = "📖 **ГИД**\nНажимай на кнопки, я дам короткую инструкцию. Все настройки в ⚙️ Пульте."
         bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
 
 @bot.callback_query_handler(func=lambda call: call.data == "back_to_menu")
@@ -197,18 +200,52 @@ def back_to_menu(call):
     bot.delete_message(call.message.chat.id, call.message.message_id)
     start_msg(call.message)
 
-# --- СОХРАНЕНИЕ НАСТРОЕК ---
 def save_custom_setting(message, key):
     new_value = message.text.strip()
     if key != "greeting" and len(new_value) > 5:
-        return bot.reply_to(message, "❌ Пожалуйста, отправь только один эмодзи.", reply_markup=main_menu())
-    
+        return bot.reply_to(message, "❌ Отправь только один эмодзи.")
     save_setting(key, new_value)
-    bot.reply_to(message, "✅ Настройки сохранены! Меню обновлено.", reply_markup=main_menu())
-    # Обновляем меню настроек
+    bot.reply_to(message, "✅ Сохранено! Меню обновлено.", reply_markup=main_menu())
     bot.send_message(message.chat.id, "⚙️ **ПУЛЬТ УПРАВЛЕНИЯ**", reply_markup=settings_menu())
 
-# --- ЛОГИКА АНАЛИЗА ---
+# --- ЛОГИКА ---
+def process_search_deals(message):
+    try:
+        args = message.text.strip().split()
+        collection, max_price = args[0].lower(), float(args[1])
+        # В реальном коде здесь вызов giftsniper или giftchecker-mcp для поиска
+        text = f"🔍 **ПОИСК ЛОТОВ:** {collection} до {max_price} GRAM\n\n(Функция в разработке. Бот будет искать лучшие предложения и присылать ссылки.)"
+        bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
+    except:
+        bot.reply_to(message, "❌ Формат: `коллекция цена`", reply_markup=main_menu())
+
+def process_converter(message):
+    try:
+        args = message.text.strip().split()
+        amount, from_cur, to_cur = float(args[0]), args[1].upper(), args[2].upper()
+        # Заглушка, вместо реального API
+        text = f"💱 **КОНВЕРТЕР:**\n`{amount} {from_cur}` ≈ *расчет в процессе...*\n\n(Функция в разработке. Будет использовать API CoinPaprika и CryptoPay.)"
+        bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
+    except:
+        bot.reply_to(message, "❌ Формат: `1000 RUB USDT`", reply_markup=main_menu())
+
+def send_deposit_invoice(chat_id):
+    text = (
+        "💳 **ПОПОЛНЕНИЕ БАЛАНСА**\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "Для пополнения я использую **Crypto Pay API** (через @CryptoBot).\n\n"
+        "1. Нажми кнопку ниже, чтобы выставить счет.\n"
+        "2. Оплати TON или USDT.\n"
+        "3. Средства автоматически зачислятся на твой торговый кошелек.\n\n"
+        "*(Функция подключения платежного шлюза в разработке.)*"
+    )
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("💸 Выставить счет", callback_data="create_invoice", style="success"))
+    markup.add(InlineKeyboardButton("⬅️ Назад", callback_data="back_to_menu", style="danger"))
+    bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
+
+# ... (остальные функции process_price, process_chart, process_rarity, process_calc, send_random_gift, send_top_collections, show_markets, handle_fav_alert, save_alert, show_alerts, show_favorites, background_monitor, run_bot остаются как в предыдущем коде)
+
 def get_collection_slug(gift_obj, fallback):
     if isinstance(gift_obj, dict):
         for key in ['slug', 'collection_slug', 'short_name', 'name']:
