@@ -36,7 +36,7 @@ bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 WELCOME_IMG = "https://i.ibb.co/3WqXG6Z/plush-pepe.png"
 
-# ЛЕНИВАЯ ЗАГРУЗКА NFT (решает проблему зависания на Render)
+# ЛЕНИВАЯ ЗАГРУЗКА NFT
 gifts = None
 def get_gifts():
     global gifts
@@ -97,7 +97,7 @@ def build_system_prompt():
 # ================= AI ЛОГИКА =================
 def ask_ai(user_text):
     if not LLM_API_KEY:
-        return "❌ Ошибка: Не добавлен LLM_API_KEY в Render (Environment Variables)."
+        return "❌ Ошибка: Не добавлен LLM_API_KEY в Render."
     
     client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL)
     history = user_histories[ADMIN_ID]
@@ -341,12 +341,11 @@ def handler(call):
         text = f"🕵️‍♂️ **ОТЛАДКА**\n⏱ Аптайм: `{uptime} сек`\n🐍 Python: `{os.sys.version.split()[0]}`\n🧠 AI: `{'Вкл' if LLM_API_KEY else 'Выкл'}`"
         bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tools_menu())
 
-    # ЛЕНИВАЯ ЗАГРУЗКА NFT
     elif call.data == "price":
         msg = bot.send_message(call.message.chat.id, "⏳ *Инициализирую базу NFT (это займет 10-20 сек при первом запуске)...*", parse_mode="Markdown")
         def load_nft():
             try:
-                g = get_gifts() # Загружаем базу
+                g = get_gifts()
                 bot.edit_message_text("✅ База NFT готова! Введи название коллекции (например: `plushpepe`):", call.message.chat.id, msg.message_id, parse_mode="Markdown")
                 bot.register_next_step_handler(msg, process_price)
             except Exception as e:
@@ -390,7 +389,8 @@ def process_price(message):
 
 # ================= ЗАПУСК =================
 def run_bot():
-    bot.infinity_polling()
+    # drop_pending_updates=True решает проблему с ошибкой 409 Conflict
+    bot.infinity_polling(drop_pending_updates=True)
 
 @app.route('/')
 def health(): return "OK", 200
