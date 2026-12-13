@@ -16,7 +16,6 @@ from tonutils.clients import ToncenterClient
 from tonutils.contracts import WalletV4R2
 from ton_core import to_amount, NetworkGlobalID
 
-# --- НАСТРОЙКИ ---
 TOKEN = '9096623756:AAEdoOLtYMt-pgoVT8a4x2OAOAhF5_rFyBQ'
 ADMIN_ID = 7327524782
 WALLET_SEED = os.environ.get('WALLET_SEED', '')
@@ -24,18 +23,13 @@ WALLET_SEED = os.environ.get('WALLET_SEED', '')
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 gifts = TelegramGifts()
+WELCOME_IMG = "https://i.ibb.co/3WqXG6Z/plush-pepe.png"
 
-# Плюш Пепе на баннере (премиальная картинка)
-WELCOME_IMG = "https://i.imgur.com/uRk3Y9c.jpeg"
-
-# --- БАЗА ДАННЫХ ---
 def init_db():
     conn = sqlite3.connect('nft_bot.db', check_same_thread=False)
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS favorites
-                 (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT UNIQUE)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS alerts
-                 (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT, target_price REAL)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT UNIQUE)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT, target_price REAL)''')
     conn.commit()
     conn.close()
 init_db()
@@ -43,7 +37,6 @@ init_db()
 def get_db():
     return sqlite3.connect('nft_bot.db', check_same_thread=False)
 
-# --- БЫСТРЫЙ БАЛАНС ---
 def get_fast_balance():
     if not WALLET_SEED: return "❌ WALLET_SEED не задан"
     try:
@@ -54,12 +47,11 @@ def get_fast_balance():
         data = r.json()
         if data.get("ok"):
             ton = int(data["result"]) / 1_000_000_000
-            return f"💼 **АДРЕС КОШЕЛЬКА:**\n`{addr}`\n\n💰 **БАЛАНС:** `{ton:.4f} TON`"
+            return f"💼 **АДРЕС:**\n`{addr}`\n\n💰 **БАЛАНС:** `{ton:.4f} TON`"
         return f"⚠️ Адрес: `{addr}` (баланс не получен)"
     except Exception as e:
         return f"❌ Ошибка: {e}"
 
-# --- КЛАВИАТУРЫ (ПРЕМИАЛЬНАЯ СЕТКА) ---
 def main_menu():
     m = InlineKeyboardMarkup(row_width=2)
     m.add(
@@ -72,15 +64,12 @@ def main_menu():
         InlineKeyboardButton("💼 Кошелёк", callback_data="wallet"),
         InlineKeyboardButton("🎲 Рандом", callback_data="random"),
         InlineKeyboardButton("🌐 Маркеты", callback_data="markets"),
-        InlineKeyboardButton("📰 Новости", callback_data="news")
-    )
-    m.add(
+        InlineKeyboardButton("📰 Новости", callback_data="news"),
         InlineKeyboardButton("⚙️ Настройки", callback_data="settings"),
         InlineKeyboardButton("❓ Помощь", callback_data="help")
     )
     return m
 
-# --- КОМАНДЫ ---
 @bot.message_handler(commands=['start', 'help'])
 def start_msg(message):
     if message.from_user.id != ADMIN_ID: return
@@ -100,7 +89,6 @@ def start_msg(message):
     except:
         bot.send_message(message.chat.id, caption, parse_mode="Markdown", reply_markup=main_menu())
 
-# --- ОБРАБОТЧИКИ КНОПОК ---
 @bot.callback_query_handler(func=lambda call: True)
 def handler(call):
     bot.answer_callback_query(call.id)
@@ -146,7 +134,16 @@ def handler(call):
         )
         bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
 
-# --- ЛОГИКА АНАЛИЗА ---
+def get_collection_slug(gift_obj, fallback):
+    """Пытается достать правильный слаг из объекта, иначе использует fallback."""
+    if isinstance(gift_obj, dict):
+        # Пробуем разные возможные поля
+        for key in ['slug', 'collection_slug', 'short_name', 'name']:
+            if gift_obj.get(key):
+                # Приводим к нижнему регистру и заменяем пробелы на дефисы, как в URL
+                return str(gift_obj[key]).lower().replace(' ', '-')
+    return fallback.lower().replace(' ', '-')
+
 def process_price(message):
     g = message.text.strip().lower()
     bot.send_chat_action(message.chat.id, 'typing')
@@ -159,6 +156,7 @@ def process_price(message):
             return
 
         name = gift.get('name', g)
+        slug = get_collection_slug(gift, g)  # Получаем правильный слаг для ссылок
         prices = gift.get('prices', {})
         
         text = f"📦 **КОЛЛЕКЦИЯ: {name.upper()}**\n━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -186,21 +184,36 @@ def process_price(message):
         if best_market:
             text += f"\n🏆 **ЛУЧШАЯ ЦЕНА: {best_price} GRAM ({best_market})**"
 
+        # ИСПРАВЛЕННЫЕ ССЫЛКИ:
+        # GetGems — страница коллекции
+        url_getgems = f"https://getgems.io/collection/{slug}"
+        # Portals — мини-приложение в Telegram (надёжнее, чем веб-домен)
+        url_portals = "https://t.me/portals"
+        # TGMrkt — страница коллекции
+        url_tgmrkt = f"https://tgmrkt.io/collection/{slug}"
+        # Fragment — страница коллекции подарков
+        url_fragment = f"https://fragment.com/gifts/{slug}"
+
         markup = InlineKeyboardMarkup(row_width=2)
         markup.add(
-            InlineKeyboardButton("🟢 GetGems", url=f"https://getgems.io/collection/{g}"),
-            InlineKeyboardButton("🟣 Portals", url=f"https://portals.to/collection/{g}")
+            InlineKeyboardButton("🟢 GetGems", url=url_getgems),
+            InlineKeyboardButton("🟣 Portals", url=url_portals)
         )
         markup.add(
-            InlineKeyboardButton("🔵 TGMrkt", url=f"https://tgmrkt.io/collection/{g}"),
-            InlineKeyboardButton("⭐ В избранное", callback_data=f"fav_{g}")
+            InlineKeyboardButton("🔵 TGMrkt", url=url_tgmrkt),
+            InlineKeyboardButton("🟠 Fragment", url=url_fragment)
         )
-        markup.add(InlineKeyboardButton("🔔 Следить за ценой", callback_data=f"alert_{g}"))
+        markup.add(
+            InlineKeyboardButton("⭐ В избранное", callback_data=f"fav_{slug}"),
+            InlineKeyboardButton("🔔 Следить за ценой", callback_data=f"alert_{slug}")
+        )
         
         bot.edit_message_text(text, message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=markup)
 
     except Exception as e:
         bot.edit_message_text(f"❌ Ошибка: {e}", message.chat.id, msg.message_id, reply_markup=main_menu())
+
+# ... (остальные функции process_chart, process_rarity, send_random_gift, send_top_collections, show_markets, show_news, show_settings, handle_fav_alert, save_alert, show_alerts, show_favorites, background_monitor, run_bot остаются без изменений, как в предыдущем коде)
 
 def process_chart(message):
     g = message.text.strip().lower()
@@ -209,20 +222,16 @@ def process_chart(message):
         history = gifts.history(g)
         if not history:
             return bot.reply_to(message, "Нет данных для графика.", reply_markup=main_menu())
-        
         dates = [item.get('date') for item in history if item.get('date')]
         prices = [float(item.get('price')) for item in history if item.get('price')]
-        
         if not dates or not prices:
              return bot.reply_to(message, "Не удалось распознать данные для графика.", reply_markup=main_menu())
-
         plt.style.use('dark_background')
         plt.figure(figsize=(10, 5))
         plt.plot(dates, prices, marker='o', linestyle='-', color='#5AC8FA')
         plt.title(f"Price History: {g}", color='white')
         plt.xticks(rotation=45)
         plt.tight_layout()
-        
         buf = BytesIO()
         plt.savefig(buf, format='png')
         buf.seek(0)
@@ -253,13 +262,14 @@ def send_random_gift(chat_id):
         all_gifts = gifts.get_all_gifts()
         if not all_gifts:
             return bot.send_message(chat_id, "Не удалось загрузить список подарков.", reply_markup=main_menu())
-        
         random_gift = random.choice(all_gifts)
         name = random_gift.get('name', 'Неизвестно')
         price = random_gift.get('floor_price', 'Неизвестно')
-        
+        slug = get_collection_slug(random_gift, name)
         text = f"🎲 **СЛУЧАЙНЫЙ ПОДАРОК:**\n━━━━━━━━━━━━━━━━━━━━━━\n📦 {name}\n💰 Floor: `{price} GRAM`"
-        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=main_menu())
+        markup = InlineKeyboardMarkup()
+        markup.add(InlineKeyboardButton("📊 Анализ", callback_data=f"price_{slug}"))
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
     except Exception as e:
         bot.send_message(chat_id, f"Ошибка: {e}", reply_markup=main_menu())
 
@@ -268,7 +278,6 @@ def send_top_collections(chat_id):
     try:
         all_gifts = gifts.get_all_gifts()
         top = sorted(all_gifts, key=lambda x: float(x.get('floor_price', 0)), reverse=True)[:10]
-        
         text = "🏆 **ТОП-10 САМЫХ ДОРОГИХ:**\n━━━━━━━━━━━━━━━━━━━━━━\n"
         for i, g in enumerate(top, 1):
             text += f"{i}. {g.get('name')} — `{g.get('floor_price')} GRAM`\n"
@@ -276,27 +285,21 @@ def send_top_collections(chat_id):
     except Exception as e:
         bot.send_message(chat_id, f"Ошибка: {e}", reply_markup=main_menu())
 
-# --- НОВЫЕ РАЗДЕЛЫ ---
 def show_markets(chat_id):
-    text = (
-        "🌐 **ВСЕ МАРКЕТПЛЕЙСЫ**\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "Выбирай площадку для торговли:"
-    )
+    text = "🌐 **ВСЕ МАРКЕТПЛЕЙСЫ**\n━━━━━━━━━━━━━━━━━━━━━━\nВыбирай площадку для торговли:"
     markup = InlineKeyboardMarkup(row_width=2)
     markup.add(
         InlineKeyboardButton("🟢 GetGems", url="https://getgems.io"),
-        InlineKeyboardButton("🟣 Portals", url="https://portals.to")
+        InlineKeyboardButton("🟣 Portals (Telegram)", url="https://t.me/portals")
     )
     markup.add(
         InlineKeyboardButton("🔵 TGMrkt", url="https://tgmrkt.io"),
-        InlineKeyboardButton("🟠 Fragment", url="https://fragment.com")
+        InlineKeyboardButton("🟠 Fragment", url="https://fragment.com/gifts")
     )
     markup.add(InlineKeyboardButton("⬅️ Назад в меню", callback_data="back_to_menu"))
     bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
 
 def show_news(chat_id):
-    # Здесь можно прикрутить реальный парсинг новостей, но пока сделаем красивую заглушку
     text = (
         "📰 **СВОДКА РЫНКА ОТ VIP-АНАЛИТИКА**\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -309,11 +312,7 @@ def show_news(chat_id):
     bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=main_menu())
 
 def show_settings(chat_id):
-    text = (
-        "⚙️ **НАСТРОЙКИ ПРОФИЛЯ**\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "Здесь будут настройки уведомлений и авто-покупки."
-    )
+    text = "⚙️ **НАСТРОЙКИ ПРОФИЛЯ**\n━━━━━━━━━━━━━━━━━━━━━━\nЗдесь будут настройки уведомлений и авто-покупки."
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("🔔 Вкл/Выкл уведомления (Demo)", callback_data="toggle_alerts"))
     markup.add(InlineKeyboardButton("⬅️ Назад в меню", callback_data="back_to_menu"))
@@ -329,7 +328,6 @@ def back_to_menu(call):
 def toggle_alerts(call):
     bot.answer_callback_query(call.id, "Уведомления переключены! (В разработке)")
 
-# --- ИЗБРАННОЕ И УВЕДОМЛЕНИЯ ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith(('fav_', 'alert_')))
 def handle_fav_alert(call):
     bot.answer_callback_query(call.id)
@@ -382,7 +380,6 @@ def show_favorites(message):
     text = "⭐ **ТВОЕ ИЗБРАННОЕ:**\n━━━━━━━━━━━━━━━━━━━━━━\n" + "\n".join([f"▪️ {i[0]}" for i in items])
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu())
 
-# --- ФОНОВЫЙ МОНИТОРИНГ ---
 def background_monitor():
     while True:
         time.sleep(300)
@@ -402,7 +399,6 @@ def background_monitor():
                 except: pass
         except: pass
 
-# --- ЗАПУСК ---
 def run_bot():
     bot.infinity_polling()
 
