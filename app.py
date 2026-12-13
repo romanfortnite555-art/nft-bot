@@ -362,7 +362,13 @@ def process_price(message):
 
 # ================= ЗАПУСК =================
 def run_bot():
-    bot.infinity_polling(drop_pending_updates=True)
+    # Правильный способ сброса старых сообщений для этой версии библиотеки
+    try:
+        bot.delete_webhook(drop_pending_updates=True)
+    except Exception as e:
+        print(f"Ошибка при сбросе старых сообщений: {e}")
+    
+    bot.infinity_polling()
 
 @app.route('/')
 def health(): return "OK", 200
