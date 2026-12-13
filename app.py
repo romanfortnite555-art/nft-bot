@@ -6,11 +6,6 @@ import sqlite3
 import requests
 import telebot
 import json
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from io import BytesIO
-from urllib.parse import quote
 from collections import defaultdict
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask
@@ -46,7 +41,7 @@ def get_gifts():
 
 # ================= ПАМЯТЬ AI =================
 DATA_FILE = "ai_memory.json"
-MAX_HISTORY = 30
+MAX_HISTORY = 20
 MAX_FACTS = 20
 
 user_histories = defaultdict(list)
@@ -56,11 +51,10 @@ user_states = {}
 
 BASE_SYSTEM_PROMPT = """
 Ты — Вася, личный AI-помощник Босса в Telegram.
-Ты умеешь общаться, искать информацию и генерировать картинки.
+Ты умеешь общаться и искать информацию в интернете.
 К пользователю обращайся «Босс» или «Создатель».
 Отвечай живым, современным русским языком. Сленг и смайлики можно, но ум важнее тона.
 Если факт есть в памяти — считай его правдой.
-Не выдумывай, будто сам открыл сайт, если результатов поиска в разговоре нет.
 """
 
 def load_ai_memory():
@@ -112,7 +106,7 @@ def ask_ai(user_text):
             model=LLM_MODEL,
             messages=messages,
             temperature=0.75,
-            max_tokens=1500
+            max_tokens=1000
         )
         reply = response.choices[0].message.content
         history.append({"role": "assistant", "content": reply})
@@ -133,15 +127,6 @@ def search_web(query):
     except Exception as e:
         return f"Ошибка поиска: {e}"
 
-def generate_image(prompt):
-    try:
-        encoded = quote(prompt)
-        url = f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true&model=flux"
-        r = requests.get(url, timeout=60)
-        if r.status_code == 200: return r.content
-        return None
-    except Exception: return None
-
 def extract_facts(user_text, reply):
     if any(word in user_text.lower() for word in ["меня зовут", "я из", "мне лет"]):
         fact = f"Босс сказал: {user_text}"
@@ -154,8 +139,6 @@ def extract_facts(user_text, reply):
 def init_db():
     conn = sqlite3.connect('nft_bot.db', check_same_thread=False)
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT UNIQUE)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT, target_price REAL)''')
     c.execute('''CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, content TEXT, created_at TEXT)''')
     conn.commit()
     conn.close()
@@ -253,16 +236,6 @@ def handle_text(message):
             res = search_web(query)
             bot.edit_message_text(res, message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=ai_menu())
             return
-            
-        if text.lower().startswith(("нарисуй ", "сгенерируй ")):
-            prompt = text.split(" ", 1)[1]
-            msg = bot.reply_to(message, "🎨 *Рисую...*", parse_mode="Markdown")
-            img_bytes = generate_image(prompt)
-            if img_bytes:
-                bot.delete_message(message.chat.id, msg.message_id)
-                bot.send_photo(message.chat.id, img_bytes, caption=f"🎨 {prompt}", reply_markup=ai_menu())
-            else: bot.edit_message_text("❌ Не смог сгенерировать картинку.", message.chat.id, msg.message_id, reply_markup=ai_menu())
-            return
 
         msg = bot.reply_to(message, "🧠 *Думаю...*", parse_mode="Markdown")
         def process_ai():
@@ -299,7 +272,7 @@ def handler(call):
         
     elif call.data == "menu_ai":
         user_states[ADMIN_ID] = "ai_chat"
-        bot.edit_message_text("🧠 **РЕЖИМ AI АКТИВЕН (Вася)**\n\nПросто пиши мне. Я помню наш диалог и факты о тебе.\n\n🔹 *Примеры:*\n«найди курсы биткоина»\n«нарисуй кота в космосе»", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu())
+        bot.edit_message_text("🧠 **РЕЖИМ AI АКТИВЕН (Вася)**\n\nПросто пиши мне. Я помню наш диалог и факты о тебе.\n\n🔹 *Пример:* «найди курсы биткоина»", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu())
     elif call.data == "ai_clear_hist":
         user_histories[ADMIN_ID] = []
         save_ai_memory()
@@ -342,7 +315,7 @@ def handler(call):
         bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tools_menu())
 
     elif call.data == "price":
-        msg = bot.send_message(call.message.chat.id, "⏳ *Инициализирую базу NFT (это займет 10-20 сек при первом запуске)...*", parse_mode="Markdown")
+        msg = bot.send_message(call.message.chat.id, "⏳ *Инициализирую базу NFT (10-20 сек)...*", parse_mode="Markdown")
         def load_nft():
             try:
                 g = get_gifts()
@@ -389,7 +362,6 @@ def process_price(message):
 
 # ================= ЗАПУСК =================
 def run_bot():
-    # drop_pending_updates=True решает проблему с ошибкой 409 Conflict
     bot.infinity_polling(drop_pending_updates=True)
 
 @app.route('/')
