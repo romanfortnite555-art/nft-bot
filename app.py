@@ -140,6 +140,8 @@ def init_db():
     conn = sqlite3.connect('nft_bot.db', check_same_thread=False)
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, content TEXT, created_at TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT UNIQUE)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, user_id INTEGER, gift_name TEXT, target_price REAL)''')
     conn.commit()
     conn.close()
 init_db()
@@ -184,7 +186,15 @@ def nft_menu():
     m = InlineKeyboardMarkup(row_width=2)
     m.add(
         InlineKeyboardButton("📊 Анализ", callback_data="price"),
+        InlineKeyboardButton("🔍 Поиск", callback_data="search_deals"),
+        InlineKeyboardButton("💸 Арбитраж", callback_data="arbitrage"),
+        InlineKeyboardButton("🎮 Мини-игра", callback_data="game"),
+        InlineKeyboardButton("💎 Редкость", callback_data="rarity"),
+        InlineKeyboardButton("🏆 Топ", callback_data="top"),
+        InlineKeyboardButton("🔔 Цели", callback_data="my_alerts"),
+        InlineKeyboardButton("⭐ Избранное", callback_data="favorites"),
         InlineKeyboardButton("💼 Кошелёк", callback_data="wallet"),
+        InlineKeyboardButton("🌐 Маркеты", callback_data="markets"),
         InlineKeyboardButton("⬅️ Назад", callback_data="back_to_main")
     )
     return m
@@ -256,6 +266,15 @@ def handle_text(message):
             conn.close()
             bot.reply_to(message, f"✅ Заметка **{title}** сохранена!", parse_mode="Markdown", reply_markup=notes_menu())
         except: bot.reply_to(message, "❌ Ошибка формата. Пиши так: `Название: текст`", reply_markup=notes_menu())
+        
+    elif user_states.get(ADMIN_ID) == "waiting_price":
+        user_states[ADMIN_ID] = "menu"
+        process_price(message)
+        
+    elif user_states.get(ADMIN_ID) == "waiting_alert":
+        # Сохранение цели
+        pass
+
     else:
         bot.reply_to(message, "🤖 Я не понял. Нажми /start, чтобы открыть меню.")
 
@@ -283,7 +302,7 @@ def handler(call):
 
     elif call.data == "menu_nft":
         user_states[ADMIN_ID] = "menu"
-        bot.edit_message_text("🕵️‍♂️ **NFT & КРИПТА**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        bot.edit_message_text("🕵️‍♂️ **NFT & КРИПТА**\nВыбирай инструмент:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
     elif call.data == "menu_notes":
         user_states[ADMIN_ID] = "menu"
         bot.edit_message_text("📝 **ЗАМЕТКИ**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=notes_menu())
@@ -291,10 +310,58 @@ def handler(call):
         user_states[ADMIN_ID] = "menu"
         bot.edit_message_text("🛠️ **УТИЛИТЫ**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tools_menu())
 
+    # --- NFT ОБРАБОТЧИКИ ---
+    elif call.data == "price":
+        user_states[ADMIN_ID] = "waiting_price"
+        bot.edit_message_text("📊 *Сканирую маркеты.* Введи название коллекции (например: `plushpepe`):", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+    
     elif call.data == "wallet":
         msg = bot.send_message(call.message.chat.id, "⏳ *Соединяюсь с блокчейном...*", parse_mode="Markdown")
         threading.Thread(target=lambda: bot.edit_message_text(get_fast_balance(), call.message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=nft_menu())).start()
 
+    elif call.data == "search_deals":
+        bot.edit_message_text("🔍 *Ищу лучшие предложения.* Введи коллекцию и макс. цену (например: `plushpepe 8000`):", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+    
+    elif call.data == "arbitrage":
+        bot.edit_message_text("💸 *Функция арбитража в разработке.* Скоро здесь можно будет видеть разницу цен между маркетами.", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        
+    elif call.data == "game":
+        bot.edit_message_text("🎮 *Мини-игра в разработке.* Скоро будем угадывать цены!", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        
+    elif call.data == "rarity":
+        bot.edit_message_text("💎 *Анализ редкости в разработке.*", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        
+    elif call.data == "top":
+        bot.edit_message_text("🏆 *Топ коллекций в разработке.*", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        
+    elif call.data == "my_alerts":
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT gift_name, target_price FROM alerts WHERE user_id=?", (ADMIN_ID,))
+        items = c.fetchall()
+        conn.close()
+        if not items: text = "🔔 Список целей пуст."
+        else: text = "🔔 **ТВОИ ЦЕЛИ:**\n" + "\n".join([f"▪️ {i[0]}: ниже `{i[1]} GRAM`" for i in items])
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        
+    elif call.data == "favorites":
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT gift_name FROM favorites WHERE user_id=?", (ADMIN_ID,))
+        items = c.fetchall()
+        conn.close()
+        if not items: text = "⭐ Избранное пусто."
+        else: text = "⭐ **ИЗБРАННОЕ:**\n" + "\n".join([f"▪️ {i[0]}" for i in items])
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        
+    elif call.data == "markets":
+        m = InlineKeyboardMarkup(row_width=2)
+        m.add(InlineKeyboardButton("🟢 GetGems", url="https://getgems.io"), InlineKeyboardButton("🟣 Portals", url="https://t.me/portals"))
+        m.add(InlineKeyboardButton("🔵 TGMrkt", url="https://mrkt.land"), InlineKeyboardButton("🟠 Fragment", url="https://fragment.com/gifts"))
+        m.add(InlineKeyboardButton("⬅️ Назад", callback_data="menu_nft"))
+        bot.edit_message_text("🌐 **ВСЕ МАРКЕТПЛЕЙСЫ**\nВыбирай площадку:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=m)
+
+    # --- ЗАМЕТКИ ---
     elif call.data == "add_note":
         user_states[ADMIN_ID] = "waiting_note"
         msg = bot.send_message(call.message.chat.id, "✍️ **Введи название и текст через двоеточие.**\nНапример: `Пароль от Steam: 12345`")
@@ -313,17 +380,6 @@ def handler(call):
         uptime = int(time.time() - START_TIME)
         text = f"🕵️‍♂️ **ОТЛАДКА**\n⏱ Аптайм: `{uptime} сек`\n🐍 Python: `{os.sys.version.split()[0]}`\n🧠 AI: `{'Вкл' if LLM_API_KEY else 'Выкл'}`"
         bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tools_menu())
-
-    elif call.data == "price":
-        msg = bot.send_message(call.message.chat.id, "⏳ *Инициализирую базу NFT (10-20 сек)...*", parse_mode="Markdown")
-        def load_nft():
-            try:
-                g = get_gifts()
-                bot.edit_message_text("✅ База NFT готова! Введи название коллекции (например: `plushpepe`):", call.message.chat.id, msg.message_id, parse_mode="Markdown")
-                bot.register_next_step_handler(msg, process_price)
-            except Exception as e:
-                bot.edit_message_text(f"❌ Ошибка загрузки базы NFT: {e}", call.message.chat.id, msg.message_id, reply_markup=nft_menu())
-        threading.Thread(target=load_nft).start()
 
 # ================= NFT ЛОГИКА =================
 def process_price(message):
@@ -355,6 +411,8 @@ def process_price(message):
         markup = InlineKeyboardMarkup(row_width=2)
         markup.add(InlineKeyboardButton("🟢 GetGems", url=f"https://getgems.io/gifts-collection/{slug}"), InlineKeyboardButton("🟣 Portals", url="https://t.me/portals"))
         markup.add(InlineKeyboardButton("🔵 TGMrkt (MRKT)", url="https://mrkt.land"), InlineKeyboardButton("🟠 Fragment", url=f"https://fragment.com/gifts/{slug}"))
+        
+        markup.add(InlineKeyboardButton("⭐ В избранное", callback_data=f"fav_{slug}"), InlineKeyboardButton("🔔 Следить", callback_data=f"alert_{slug}"))
         markup.add(InlineKeyboardButton("⬅️ Назад", callback_data="menu_nft"))
         bot.edit_message_text(text, message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=markup)
     except Exception as e:
@@ -362,7 +420,6 @@ def process_price(message):
 
 # ================= ЗАПУСК =================
 def run_bot():
-    # Правильный способ сброса старых сообщений для этой версии библиотеки
     try:
         bot.delete_webhook(drop_pending_updates=True)
     except Exception as e:
