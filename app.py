@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import requests
 import telebot
+from telebot import util, formatting
 from datetime import datetime, timedelta
 from collections import defaultdict
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -24,17 +25,67 @@ WALLET_SEED = os.environ.get('WALLET_SEED', '')
 START_TIME = time.time()
 WELCOME_IMG = "https://i.ibb.co/3WqXG6Z/plush-pepe.png"
 
-GROQ_KEYS = [k.strip() for k in os.environ.get('LLM_API_KEY', os.environ.get('GROQ_API_KEY', '')).split(',') if k.strip()]
 OR_KEYS = [k.strip() for k in os.environ.get('OPENROUTER_API_KEY', '').split(',') if k.strip()]
+GROQ_KEYS = [k.strip() for k in os.environ.get('LLM_API_KEY', os.environ.get('GROQ_API_KEY', '')).split(',') if k.strip()]
 
+# ================= МОДЕЛИ (ПРИОРИТЕТ OPENROUTER) =================
 MODELS = {
-    "groq_qwen":    {"name": "Groq: Qwen 3.8",       "url": "https://api.groq.com/openai/v1", "model": "qwen/qwen3.8-27b",                    "keys": GROQ_KEYS},
-    "groq_llama70": {"name": "Groq: Llama 3.3 70B",  "url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile",              "keys": GROQ_KEYS},
-    "groq_llama8":  {"name": "Groq: Llama 3.1 8B",   "url": "https://api.groq.com/openai/v1", "model": "llama-3.1-8b-instant",                 "keys": GROQ_KEYS},
-    "groq_gemma":   {"name": "Groq: Gemma 2 9B",     "url": "https://api.groq.com/openai/v1", "model": "gemma2-9b-it",                         "keys": GROQ_KEYS},
-    "or_llama3":    {"name": "OR: Llama 3 8B (free)", "url": "https://openrouter.ai/api/v1",  "model": "meta-llama/llama-3-8b-instruct:free", "keys": OR_KEYS},
-    "or_mistral":   {"name": "OR: Mistral 7B (free)","url": "https://openrouter.ai/api/v1",  "model": "mistralai/mistral-7b-instruct:free",  "keys": OR_KEYS},
-    "or_qwen":      {"name": "OR: Qwen 2 7B (free)", "url": "https://openrouter.ai/api/v1",  "model": "qwen/qwen-2-7b-instruct:free",        "keys": OR_KEYS},
+    # --- OpenRouter (основные) ---
+    "openrouter_free": {
+        "name": "OpenRouter: Free Router",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "openrouter/free",
+        "keys": OR_KEYS,
+    },
+    "or_llama31_8b": {
+        "name": "OR: Llama 3.1 8B (free)",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "meta-llama/llama-3.1-8b-instruct:free",
+        "keys": OR_KEYS,
+    },
+    "or_llama33_70b": {
+        "name": "OR: Llama 3.3 70B (free)",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "meta-llama/llama-3.3-70b-instruct:free",
+        "keys": OR_KEYS,
+    },
+    "or_gemma3_12b": {
+        "name": "OR: Gemma 3 12B (free)",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "google/gemma-3-12b-it:free",
+        "keys": OR_KEYS,
+    },
+    "or_gemini_flash": {
+        "name": "OR: Gemini 2.0 Flash (free)",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "google/gemini-2.0-flash-thinking-exp:free",
+        "keys": OR_KEYS,
+    },
+    "or_mistral_7b": {
+        "name": "OR: Mistral 7B (free)",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "mistralai/mistral-7b-instruct:free",
+        "keys": OR_KEYS,
+    },
+    # --- Groq (резерв) ---
+    "groq_qwen": {
+        "name": "Groq: Qwen 3.8",
+        "url": "https://api.groq.com/openai/v1",
+        "model": "qwen/qwen3.8-27b",
+        "keys": GROQ_KEYS,
+    },
+    "groq_llama70": {
+        "name": "Groq: Llama 3.3 70B",
+        "url": "https://api.groq.com/openai/v1",
+        "model": "llama-3.3-70b-versatile",
+        "keys": GROQ_KEYS,
+    },
+    "groq_llama8": {
+        "name": "Groq: Llama 3.1 8B",
+        "url": "https://api.groq.com/openai/v1",
+        "model": "llama-3.1-8b-instant",
+        "keys": GROQ_KEYS,
+    },
 }
 
 PERSONAS = {
@@ -46,8 +97,14 @@ PERSONAS = {
 }
 
 DEFAULT_SETTINGS = {
-    "model": "groq_qwen", "persona": "vasya", "custom_persona": "",
-    "temperature": 0.7, "style": "normal", "lang": "ru", "auto_memory": 1, "tz_offset": 3,
+    "model": "openrouter_free",
+    "persona": "vasya",
+    "custom_persona": "",
+    "temperature": 0.7,
+    "style": "normal",
+    "lang": "ru",
+    "auto_memory": 1,
+    "tz_offset": 3,
 }
 
 bot = telebot.TeleBot(TOKEN)
@@ -70,21 +127,22 @@ BELLS = [("1","08:30","09:15"),("2","09:35","10:20"),("3","10:40","11:25"),("4",
 def humanize_error(err, where="система"):
     s = str(err).lower()
     if "429" in s or "rate" in s or "quota" in s or "too many" in s:
-        return ("⏳ Лимит запросов к нейросети исчерпан. Подожди 1–2 минуты или добавь ещё ключи в Render "
-                "(в поле LLM_API_KEY можно несколько ключей через запятую).")
+        return ("⏳ <b>Лимит запросов исчерпан.</b>\n"
+                "Подожди 1–2 минуты или добавь ещё ключи в Render "
+                "(<code>OPENROUTER_API_KEY</code> можно несколько через запятую).")
     if "401" in s or "invalid api key" in s or "incorrect api key" in s or "unauthorized" in s:
-        return "🔑 Неверный API-ключ. Проверь LLM_API_KEY / OPENROUTER_API_KEY в Render → Environment."
+        return "🔑 <b>Неверный API-ключ.</b>\nПроверь <code>OPENROUTER_API_KEY</code> в Render → Environment."
     if "timeout" in s or "timed out" in s:
-        return "🕒 Сервер не ответил вовремя. Попробуй ещё раз через минуту."
+        return "🕒 <b>Сервер не ответил вовремя.</b>\nПопробуй ещё раз через минуту."
     if "connection" in s or "network" in s or "resolve" in s or "getaddrinfo" in s:
-        return "🌐 Нет связи с внешним сервисом. Проверь интернет на сервере или попробуй позже."
+        return "🌐 <b>Нет связи с внешним сервисом.</b>\nПроверь интернет на сервере или попробуй позже."
     if "model" in s and ("not found" in s or "does not exist" in s or "unavailable" in s or "decommission" in s):
-        return "🤖 Эта модель недоступна. Выбери другую в ⚙️ Настройки → Модель."
+        return "🤖 <b>Эта модель недоступна.</b>\nВыбери другую в ⚙️ Настройки → Модель."
     if "json" in s:
-        return "🧩 Нейросеть вернула ответ в неожиданном формате. Попробуй переформулировать запрос."
+        return "🧩 <b>Нейросеть вернула ответ в неожиданном формате.</b>\nПопробуй переформулировать запрос."
     if "context" in s and ("length" in s or "maximum" in s):
-        return "📏 Диалог слишком длинный. Очисти историю командой /clear_history и попробуй снова."
-    return f"⚠️ Ошибка ({where}): {err}"
+        return "📏 <b>Диалог слишком длинный.</b>\nОчисти историю командой /clear_history и попробуй снова."
+    return f"⚠️ <b>Ошибка ({where}):</b> {err}"
 
 # ================= БАЗА =================
 def init_db():
@@ -115,7 +173,8 @@ def get_settings():
     return dict(zip(["model","persona","custom_persona","temperature","style","lang","auto_memory","tz_offset"], row))
 
 def set_setting(key, value):
-    if key not in DEFAULT_SETTINGS: return
+    if key not in DEFAULT_SETTINGS:
+        return
     get_settings()
     conn = db(); c = conn.cursor()
     c.execute(f"UPDATE settings SET {key}=? WHERE user_id=?", (value, ADMIN_ID))
@@ -123,7 +182,8 @@ def set_setting(key, value):
 
 def add_fact(fact):
     fact = fact.strip()
-    if not fact: return False
+    if not fact:
+        return False
     conn = db(); c = conn.cursor()
     c.execute("SELECT fact FROM facts WHERE user_id=?", (ADMIN_ID,))
     if fact in [r[0] for r in c.fetchall()]:
@@ -167,7 +227,7 @@ def get_gifts():
 
 def get_fast_balance():
     if not WALLET_SEED:
-        return "❌ WALLET_SEED не задан. Добавь его в Render → Environment."
+        return "❌ <b>WALLET_SEED не задан.</b>\nДобавь его в Render → Environment."
     try:
         client = ToncenterClient(network=NetworkGlobalID.MAINNET)
         wallet, _, _, _ = WalletV4R2.from_mnemonic(client, WALLET_SEED)
@@ -176,10 +236,10 @@ def get_fast_balance():
         data = r.json()
         if data.get("ok"):
             ton = int(data["result"]) / 1_000_000_000
-            return f"💼 Адрес:\n`{addr}`\n\n💰 Баланс: `{ton:.4f} TON`"
-        return f"⚠️ Адрес: `{addr}`\nTON Center не вернул баланс. Попробуй позже."
+            return f"💼 <b>Адрес:</b>\n<code>{addr}</code>\n\n💰 <b>Баланс:</b> <code>{ton:.4f} TON</code>"
+        return f"⚠️ <b>Адрес:</b> <code>{addr}</code>\nTON Center не вернул баланс. Попробуй позже."
     except Exception as e:
-        return f"⚠️ Не удалось проверить баланс: {humanize_error(e, 'кошелёк')}"
+        return f"⚠️ <b>Не удалось проверить баланс:</b> {humanize_error(e, 'кошелёк')}"
 
 # ================= ИНСТРУМЕНТЫ =================
 def parse_when(when):
@@ -212,7 +272,8 @@ def safe_calc(expr):
 
 def convert_currency(amount, from_cur, to_cur):
     from_cur = from_cur.upper(); to_cur = to_cur.upper()
-    if from_cur == to_cur: return f"{amount} {from_cur}"
+    if from_cur == to_cur:
+        return f"{amount} {from_cur}"
     try:
         if "TON" in (from_cur, to_cur):
             r = requests.get("https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd,rub", timeout=10).json()
@@ -238,35 +299,41 @@ def execute_tool(tool, args):
     try:
         if tool == "search_web":
             q = str(args.get("query","")).strip()
-            if not q: return "Пустой запрос. Напиши, что искать."
+            if not q:
+                return "Пустой запрос. Напиши, что искать."
             try:
                 with DDGS() as ddgs:
                     results = list(ddgs.text(q, max_results=3, region="ru-ru"))
             except Exception as e:
                 return f"Поиск не сработал: {humanize_error(e, 'поиск')}"
-            if not results: return "Ничего не найдено. Попробуй переформулировать запрос."
-            lines = [f"🔍 {q}:"]
+            if not results:
+                return "Ничего не найдено. Попробуй переформулировать запрос."
+            lines = [f"🔍 <b>{formatting.escape_html(q)}:</b>"]
             for i, res in enumerate(results, 1):
-                lines.append(f"{i}. {res.get('title','')}\n{res.get('body','')}\n{res.get('href','')}")
+                lines.append(f"{i}. <b>{formatting.escape_html(res.get('title',''))}</b>\n{formatting.escape_html(res.get('body',''))}\n<a href=\"{formatting.escape_html(res.get('href',''))}\">Ссылка</a>")
             return "\n\n".join(lines)
 
         if tool == "nft_price":
             col = str(args.get("collection","")).lower().strip()
-            if not col: return "Укажи коллекцию (например: plushpepe)."
+            if not col:
+                return "Укажи коллекцию (например: plushpepe)."
             try:
                 gift = get_gifts().get_gift(col)
             except Exception as e:
                 return f"Не удалось загрузить NFT-данные: {humanize_error(e, 'NFT')}"
-            if not gift: return f"Коллекция '{col}' не найдена. Проверь название (латиницей)."
+            if not gift:
+                return f"Коллекция '<b>{formatting.escape_html(col)}</b>' не найдена. Проверь название (латиницей)."
             if isinstance(gift, dict):
                 name = gift.get('name', col); prices = gift.get('prices', {}) or {}
             else:
                 name = getattr(gift,'full_name',col); prices = getattr(gift,'prices',{}) or {}
-            lines = [f"📦 {name}"]
+            lines = [f"📦 <b>{formatting.escape_html(name)}</b>"]
             for key,label in [("getgems_price","GetGems"),("portals_price","Portals"),("tgmrkt_price","TGMrkt"),("fragment_price","Fragment")]:
                 val = prices.get(key) if isinstance(prices,dict) else None
-                if val: lines.append(f"{label}: {val} GRAM")
-            if len(lines)==1: lines.append("Цены не найдены.")
+                if val:
+                    lines.append(f"• {label}: <code>{val} GRAM</code>")
+            if len(lines)==1:
+                lines.append("Цены не найдены.")
             return "\n".join(lines)
 
         if tool == "wallet_balance":
@@ -274,47 +341,52 @@ def execute_tool(tool, args):
 
         if tool == "add_note":
             title = str(args.get("title","")).strip(); content = str(args.get("content","")).strip()
-            if not title: return "Нужно название заметки."
+            if not title:
+                return "Нужно название заметки."
             conn = db(); c = conn.cursor()
             c.execute("INSERT INTO notes (user_id, title, content, created_at) VALUES (?, ?, ?, ?)", (ADMIN_ID, title, content, datetime.now().strftime("%d.%m %H:%M")))
             conn.commit(); conn.close()
-            return f"Заметка '{title}' сохранена."
+            return f"✅ Заметка '<b>{formatting.escape_html(title)}</b>' сохранена."
 
         if tool == "list_notes":
             conn = db(); c = conn.cursor()
             c.execute("SELECT title, content FROM notes WHERE user_id=? ORDER BY id DESC", (ADMIN_ID,))
             rows = c.fetchall(); conn.close()
-            if not rows: return "Заметок нет."
-            return "\n".join(f"- {t}: {c}" for t,c in rows)
+            if not rows:
+                return "Заметок нет."
+            return "\n".join(f"• <b>{formatting.escape_html(t)}</b>: {formatting.escape_html(c)}" for t,c in rows)
 
         if tool == "delete_note":
             title = str(args.get("title","")).strip()
-            if not title: return "Нужно название заметки."
+            if not title:
+                return "Нужно название заметки."
             conn = db(); c = conn.cursor()
             c.execute("DELETE FROM notes WHERE user_id=? AND title=?", (ADMIN_ID, title))
             conn.commit(); cnt = c.rowcount; conn.close()
-            return f"Удалено: {cnt}." if cnt else f"Заметка '{title}' не найдена."
+            return f"Удалено: {cnt}." if cnt else f"Заметка '<b>{formatting.escape_html(title)}</b>' не найдена."
 
         if tool == "add_reminder":
             text = str(args.get("text","")).strip(); when = str(args.get("when","")).strip()
-            if not text or not when: return "Нужны текст и время."
+            if not text or not when:
+                return "Нужны текст и время."
             dt = parse_when(when)
             if not dt:
                 return "Не понял время. Пример: 20:00, 'завтра 09:00' или 'через 10 минут'."
             conn = db(); c = conn.cursor()
             c.execute("INSERT INTO reminders (user_id, text, remind_at, sent) VALUES (?, ?, ?, 0)", (ADMIN_ID, text, int(dt.timestamp())))
             conn.commit(); conn.close()
-            return f"Напоминание на {dt.strftime('%d.%m %H:%M')}: {text}"
+            return f"⏰ Напоминание на <b>{dt.strftime('%d.%m %H:%M')}</b>:\n{formatting.escape_html(text)}"
 
         if tool == "list_reminders":
             conn = db(); c = conn.cursor()
             c.execute("SELECT text, remind_at, sent FROM reminders WHERE user_id=? ORDER BY remind_at", (ADMIN_ID,))
             rows = c.fetchall(); conn.close()
-            if not rows: return "Напоминаний нет."
+            if not rows:
+                return "Напоминаний нет."
             lines = []
             for text,ts,sent in rows:
                 dt = datetime.fromtimestamp(int(ts))
-                lines.append(f"{'✅' if sent else '⏳'} {dt.strftime('%d.%m %H:%M')} — {text}")
+                lines.append(f"{'✅' if sent else '⏳'} <b>{dt.strftime('%d.%m %H:%M')}</b> — {formatting.escape_html(text)}")
             return "\n".join(lines)
 
         if tool == "schedule":
@@ -324,41 +396,45 @@ def execute_tool(tool, args):
             wd = d.isoweekday()
             lessons = SCHEDULE.get(wd, [])
             dn = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]
-            if not lessons: return f"{d.strftime('%d.%m')} ({dn[wd-1]}): уроков нет 🎉"
-            lines = [f"📅 {d.strftime('%d.%m')} ({dn[wd-1]}):"]
+            if not lessons:
+                return f"📅 <b>{d.strftime('%d.%m')} ({dn[wd-1]})</b>: уроков нет 🎉"
+            lines = [f"📅 <b>{d.strftime('%d.%m')} ({dn[wd-1]})</b>"]
             for i,l in enumerate(lessons,1):
-                lines.append(f"{i}. {l['start']}–{l['end']} {l['subject']}")
+                lines.append(f"{i}. <code>{l['start']}–{l['end']}</code> {formatting.escape_html(l['subject'])}")
             return "\n".join(lines)
 
         if tool == "bells":
-            lines = ["🔔 Звонки:"]
-            for num,start,end in BELLS: lines.append(f"{num}. {start}–{end}")
+            lines = ["🔔 <b>Звонки:</b>"]
+            for num,start,end in BELLS:
+                lines.append(f"{num}. <code>{start}–{end}</code>")
             return "\n".join(lines)
 
         if tool == "time_now":
-            return datetime.now().strftime("%d.%m.%Y %H:%M")
+            return f"🕒 <b>{datetime.now().strftime('%d.%m.%Y %H:%M')}</b>"
 
         if tool == "calc":
-            return safe_calc(args.get("expression",""))
+            return f"🧮 <code>{safe_calc(args.get('expression',''))}</code>"
 
         if tool == "convert":
             amount = float(args.get("amount",0))
             fc = str(args.get("from","")); tc = str(args.get("to",""))
-            if not fc or not tc: return "Укажи, из какой валюты в какую."
-            return convert_currency(amount, fc, tc)
+            if not fc or not tc:
+                return "Укажи, из какой валюты в какую."
+            return f"💱 <code>{convert_currency(amount, fc, tc)}</code>"
 
         if tool == "memory_add":
             fact = str(args.get("fact","")).strip()
-            if not fact: return "Пустой факт."
+            if not fact:
+                return "Пустой факт."
             ok = add_fact(fact)
-            return ("Запомнил: " if ok else "Уже в памяти: ") + fact
+            return ("🧠 Запомнил: " if ok else "Уже в памяти: ") + formatting.escape_html(fact)
 
         if tool == "memory_list":
             facts = get_facts()
-            return "\n".join(f"- {f}" for f in facts) if facts else "Память пуста."
+            return "\n".join(f"• {formatting.escape_html(f)}" for f in facts) if facts else "Память пуста."
 
         if tool == "history_clear":
-            clear_history(); return "История очищена."
+            clear_history(); return "🧹 История очищена."
 
         return f"Неизвестный инструмент: {tool}."
     except Exception as e:
@@ -405,9 +481,12 @@ def parse_json(text):
         text = re.sub(r'^```(?:json)?\s*', '', text)
         text = re.sub(r'\s*```$', '', text)
     s = text.find('{'); e = text.rfind('}')
-    if s == -1 or e == -1: return None
-    try: return json.loads(text[s:e+1])
-    except Exception: return None
+    if s == -1 or e == -1:
+        return None
+    try:
+        return json.loads(text[s:e+1])
+    except Exception:
+        return None
 
 def build_system_prompt():
     st = get_settings()
@@ -420,13 +499,14 @@ def build_system_prompt():
     }
     lang_map = {"ru": "Отвечай на русском.", "en": "Answer in English."}
     parts = [AGENT_PROMPT, persona, style_map.get(st["style"], style_map["normal"]), lang_map.get(st["lang"], lang_map["ru"])]
-    if facts: parts.append("Память о Боссе:\n" + "\n".join(f"- {f}" for f in facts))
+    if facts:
+        parts.append("Память о Боссе:\n" + "\n".join(f"- {f}" for f in facts))
     return "\n\n".join(parts)
 
 def call_llm_with_rotation(cfg, messages, temperature, max_tokens=800):
     keys = cfg.get("keys", [])
     if not keys:
-        return None, "Нет API-ключей для этой модели. Добавь LLM_API_KEY или OPENROUTER_API_KEY в Render."
+        return None, "Нет API-ключей для этой модели. Добавь OPENROUTER_API_KEY или LLM_API_KEY в Render."
     with key_lock:
         idx = key_index.get(cfg["model"], 0)
     errors = []
@@ -434,7 +514,12 @@ def call_llm_with_rotation(cfg, messages, temperature, max_tokens=800):
         key = keys[(idx + attempt) % len(keys)]
         try:
             client = OpenAI(api_key=key, base_url=cfg["url"])
-            resp = client.chat.completions.create(model=cfg["model"], messages=messages, temperature=temperature, max_tokens=max_tokens)
+            resp = client.chat.completions.create(
+                model=cfg["model"],
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
             with key_lock:
                 key_index[cfg["model"]] = (idx + attempt) % len(keys)
             return resp.choices[0].message.content or "", None
@@ -461,7 +546,8 @@ def agent_reply(user_text):
             return humanize_error(err, "нейросеть")
         parsed = parse_json(content)
         if parsed and parsed.get("action") == "tool":
-            tool = parsed.get("tool"); args = parsed.get("args", {}) or {}
+            tool = parsed.get("tool")
+            args = parsed.get("args", {}) or {}
             result = execute_tool(tool, args)
             messages.append({"role": "assistant", "content": content})
             messages.append({"role": "user", "content": f"Результат инструмента {tool}:\n{result}"})
@@ -482,20 +568,22 @@ def agent_reply(user_text):
                 add_fact(user_text.strip()); break
     return final
 
-def send_long(chat_id, text):
+def send_long(chat_id, text, parse_mode="HTML"):
     text = (text or "Пустой ответ").strip()
-    while len(text) > 4000:
-        cut = text.rfind("\n", 0, 4000)
-        if cut < 2000: cut = 4000
-        bot.send_message(chat_id, text[:cut])
-        text = text[cut:].lstrip("\n")
-    bot.send_message(chat_id, text)
+    if parse_mode == "HTML":
+        text = formatting.escape_html(text)
+    chunks = util.smart_split(text, chars_per_string=3500)
+    for chunk in chunks:
+        try:
+            bot.send_message(chat_id, chunk, parse_mode=parse_mode)
+        except Exception:
+            bot.send_message(chat_id, chunk)
 
 # ================= СПРАВКА =================
 HELP_TEXT = """
-📖 **ЧТО УМЕЕТ БОТ И ЧТО ДЕЛАЮТ КНОПКИ**
-
-🧠 **ИИ** — ты пишешь задачу, агент сам выбирает инструмент:
+👑 <b>ЧТО УМЕЕТ БОТ И ЧТО ДЕЛАЮТ КНОПКИ</b>
+━━━━━━━━━━━━━━━━━━━━━━
+🧠 <b>ИИ</b> — ты пишешь задачу, агент сам выбирает инструмент:
 • «найди курс TON» — поиск в интернете
 • «цена plushpepe» — NFT-цены
 • «баланс» — кошелёк TON
@@ -505,41 +593,34 @@ HELP_TEXT = """
 • «посчитай 2+2*10» — калькулятор
 • «переведи 1000 RUB в TON» — конвертер
 
-📊 **Раздел ИИ:**
-• ⚙️ Модель — выбрать нейросеть (Groq / OpenRouter)
-• 🎭 Персона — стиль общения (Вася, строгий, учитель, хакер, друг, своя)
+📊 <b>Раздел ИИ:</b>
+• ⚙️ Модель — выбрать нейросеть (OpenRouter / Groq)
+• 🎭 Персона — стиль общения
 • 🧠 Память — что бот о тебе помнит
-• 🧹 Очистить чат — сбросить историю диалога
+• 🧹 Очистить чат — сбросить историю
 
-🕵️ **NFT:**
+🕵️ <b>NFT:</b>
 • 📊 Анализ цены — цены на GetGems, Portals, TGMrkt, Fragment
 • 💼 Кошелёк — баланс TON
 • 🌐 Маркеты — ссылки на площадки
 
-📦 **Базовое:**
-• 📝 Заметки — сохранить текст/пароль
-• ⏰ Напоминания — бот напишет в нужное время
-• 📅 Расписание — уроки и звонки
-• 🔍 Поиск — DuckDuckGo
-• 🧮 Калькулятор
-• 💱 Конвертер валют
-• 🕒 Время
+📦 <b>Базовое:</b>
+• 📝 Заметки, ⏰ Напоминания, 📅 Расписание, 🔔 Звонки
+• 🔍 Поиск, 🧮 Калькулятор, 💱 Конвертер, 🕒 Время
 
-⚙️ **Настройки:**
+⚙️ <b>Настройки:</b>
 • Модель, персона, температура, стиль, язык
-• Авто-память
-• Очистки: история, память, заметки, напоминания
-• Статус — аптайм, счётчики, ключи
+• Авто-память, очистки, статус
 
-⌨️ **Команды:**
+⌨️ <b>Команды:</b>
 /start — меню
 /help — эта справка
 /models — список моделей
-/model <key> — выбрать модель
-/persona <key> — выбрать персону
-/temp <0..1.5> — температура
-/style <short|normal|detailed> — длина ответа
-/lang <ru|en> — язык
+/model &lt;key&gt; — выбрать модель
+/persona &lt;key&gt; — выбрать персону
+/temp &lt;0..1.5&gt; — температура
+/style &lt;short|normal|detailed&gt; — длина ответа
+/lang &lt;ru|en&gt; — язык
 /auto_memory — вкл/выкл авто-память
 /clear_history — очистить историю
 /clear_memory — очистить факты
@@ -547,7 +628,7 @@ HELP_TEXT = """
 /clear_reminders — очистить напоминания
 /status — статус
 
-💡 **Если что-то пошло не так:** бот сам объяснит причину (лимит API, неверный ключ, нет связи, ошибка формата и т.д.) и подскажет, что делать.
+💡 <b>Если что-то пошло не так:</b> бот сам объяснит причину и подскажет, что делать.
 """.strip()
 
 # ================= МЕНЮ =================
@@ -671,139 +752,153 @@ def settings_menu():
 # ================= КОМАНДЫ =================
 @bot.message_handler(commands=['start'])
 def cmd_start(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     caption = (
-        "👑 **МУЛЬТИ-АГЕНТ** 👑\n"
+        "👑 <b>МУЛЬТИ-АГЕНТ</b> 👑\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🤖 Приветствую, Босс!\n\n"
-        "🧠 **ИИ** — задай любую задачу\n"
-        "🕵️ **NFT** — цены, кошелёк, маркеты\n"
-        "📦 **Базовое** — заметки, напоминания, расписание, поиск, калькулятор, конвертер\n"
-        "⚙️ **Настройки** — модель, персона, температура, стиль, язык\n"
-        "❓ **Помощь** — что делает каждая кнопка и команда\n\n"
+        "🤖 <b>Приветствую, Босс!</b>\n\n"
+        "🧠 <b>ИИ</b> — задай любую задачу\n"
+        "🕵️ <b>NFT</b> — цены, кошелёк, маркеты\n"
+        "📦 <b>Базовое</b> — заметки, напоминания, расписание, поиск, калькулятор, конвертер\n"
+        "⚙️ <b>Настройки</b> — модель, персона, температура, стиль, язык\n"
+        "❓ <b>Помощь</b> — что делает каждая кнопка и команда\n\n"
         "Просто напиши задачу — агент сам выберет инструмент."
     )
     try:
-        bot.send_photo(message.chat.id, WELCOME_IMG, caption=caption, parse_mode="Markdown", reply_markup=main_menu())
+        bot.send_photo(message.chat.id, WELCOME_IMG, caption=caption, parse_mode="HTML", reply_markup=main_menu())
     except Exception:
-        bot.send_message(message.chat.id, caption, parse_mode="Markdown", reply_markup=main_menu())
+        bot.send_message(message.chat.id, caption, parse_mode="HTML", reply_markup=main_menu())
 
 @bot.message_handler(commands=['help'])
 def cmd_help(message):
-    if message.from_user.id != ADMIN_ID: return
-    send_long(message.chat.id, HELP_TEXT)
+    if message.from_user.id != ADMIN_ID:
+        return
+    send_long(message.chat.id, HELP_TEXT, parse_mode="HTML")
 
 @bot.message_handler(commands=['models'])
 def cmd_models(message):
-    if message.from_user.id != ADMIN_ID: return
-    bot.send_message(message.chat.id, "Выбери модель:", reply_markup=models_menu())
+    if message.from_user.id != ADMIN_ID:
+        return
+    bot.send_message(message.chat.id, "⚙️ Выбери модель:", reply_markup=models_menu())
 
 @bot.message_handler(commands=['model'])
 def cmd_model(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
         cur = get_settings()["model"]
-        bot.reply_to(message, f"Текущая модель: {MODELS[cur]['name']}\nДоступные: {', '.join(MODELS.keys())}\nКоманда: /model <key>")
+        bot.reply_to(message, f"Текущая модель: <b>{MODELS[cur]['name']}</b>\nДоступные: {', '.join(MODELS.keys())}\nКоманда: /model &lt;key&gt;", parse_mode="HTML")
         return
     key = parts[1].strip()
     if key not in MODELS:
         bot.reply_to(message, "Неизвестная модель. Список: " + ", ".join(MODELS.keys()))
         return
     set_setting("model", key)
-    bot.reply_to(message, f"✅ Модель: {MODELS[key]['name']}")
+    bot.reply_to(message, f"✅ Модель: <b>{MODELS[key]['name']}</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['persona'])
 def cmd_persona(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
-        bot.reply_to(message, f"Текущая: {get_settings()['persona']}\nДоступные: {', '.join(PERSONAS.keys())}, custom\nКоманда: /persona <key>")
+        bot.reply_to(message, f"Текущая: <b>{get_settings()['persona']}</b>\nДоступные: {', '.join(PERSONAS.keys())}, custom\nКоманда: /persona &lt;key&gt;", parse_mode="HTML")
         return
     key = parts[1].strip()
     if key not in list(PERSONAS.keys()) + ["custom"]:
         bot.reply_to(message, "Нет такой персоны. Варианты: " + ", ".join(list(PERSONAS.keys()) + ["custom"]))
         return
     set_setting("persona", key)
-    bot.reply_to(message, f"✅ Персона: {key}")
+    bot.reply_to(message, f"✅ Персона: <b>{key}</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['temp'])
 def cmd_temp(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
-        bot.reply_to(message, f"Текущая температура: {get_settings()['temperature']}\nКоманда: /temp 0.7 (от 0 до 1.5)")
+        bot.reply_to(message, f"Текущая температура: <b>{get_settings()['temperature']}</b>\nКоманда: /temp 0.7 (от 0 до 1.5)", parse_mode="HTML")
         return
     try:
         v = float(parts[1]); v = max(0.0, min(1.5, v))
         set_setting("temperature", v)
-        bot.reply_to(message, f"✅ Температура: {v}")
+        bot.reply_to(message, f"✅ Температура: <b>{v}</b>", parse_mode="HTML")
     except Exception:
         bot.reply_to(message, "Введи число от 0 до 1.5, например: /temp 0.7")
 
 @bot.message_handler(commands=['style'])
 def cmd_style(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
-        bot.reply_to(message, f"Текущий стиль: {get_settings()['style']}\nВарианты: short, normal, detailed")
+        bot.reply_to(message, f"Текущий стиль: <b>{get_settings()['style']}</b>\nВарианты: short, normal, detailed", parse_mode="HTML")
         return
     v = parts[1].strip().lower()
     if v not in ("short","normal","detailed"):
         bot.reply_to(message, "Варианты: short, normal, detailed")
         return
     set_setting("style", v)
-    bot.reply_to(message, f"✅ Стиль: {v}")
+    bot.reply_to(message, f"✅ Стиль: <b>{v}</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['lang'])
 def cmd_lang(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
-        bot.reply_to(message, f"Текущий язык: {get_settings()['lang']}\nВарианты: ru, en")
+        bot.reply_to(message, f"Текущий язык: <b>{get_settings()['lang']}</b>\nВарианты: ru, en", parse_mode="HTML")
         return
     v = parts[1].strip().lower()
     if v not in ("ru","en"):
         bot.reply_to(message, "Варианты: ru, en")
         return
     set_setting("lang", v)
-    bot.reply_to(message, f"✅ Язык: {v}")
+    bot.reply_to(message, f"✅ Язык: <b>{v}</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['auto_memory'])
 def cmd_auto_memory(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     st = get_settings()
     new = 0 if st["auto_memory"] else 1
     set_setting("auto_memory", new)
-    bot.reply_to(message, f"Авто-память: {'включена' if new else 'выключена'}")
+    bot.reply_to(message, f"Авто-память: <b>{'включена' if new else 'выключена'}</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['clear_history'])
 def cmd_clear_history(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     clear_history()
-    bot.reply_to(message, "🧹 История очищена.")
+    bot.reply_to(message, "🧹 <b>История очищена.</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['clear_memory'])
 def cmd_clear_memory(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     clear_facts()
-    bot.reply_to(message, "🧠 Память очищена.")
+    bot.reply_to(message, "🧠 <b>Память очищена.</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['clear_notes'])
 def cmd_clear_notes(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     conn = db(); c = conn.cursor(); c.execute("DELETE FROM notes WHERE user_id=?", (ADMIN_ID,)); conn.commit(); conn.close()
-    bot.reply_to(message, "📝 Заметки очищены.")
+    bot.reply_to(message, "📝 <b>Заметки очищены.</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['clear_reminders'])
 def cmd_clear_reminders(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     conn = db(); c = conn.cursor(); c.execute("DELETE FROM reminders WHERE user_id=?", (ADMIN_ID,)); conn.commit(); conn.close()
-    bot.reply_to(message, "⏰ Напоминания очищены.")
+    bot.reply_to(message, "⏰ <b>Напоминания очищены.</b>", parse_mode="HTML")
 
 @bot.message_handler(commands=['status'])
 def cmd_status(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     st = get_settings()
     uptime = int(time.time() - START_TIME)
     facts = get_facts()
@@ -812,30 +907,33 @@ def cmd_status(message):
     c.execute("SELECT COUNT(*) FROM reminders WHERE user_id=? AND sent=0", (ADMIN_ID,)); rem_cnt = c.fetchone()[0]
     conn.close()
     text = (
-        f"📊 **СТАТУС**\n━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"⏱ Аптайм: `{uptime} сек`\n"
-        f"🤖 Модель: `{MODELS[st['model']]['name']}`\n"
-        f"🎭 Персона: `{st['persona']}`\n"
-        f"🌡 Температура: `{st['temperature']}`\n"
-        f"📏 Стиль: `{st['style']}`\n"
-        f"🌐 Язык: `{st['lang']}`\n"
-        f"🧠 Авто-память: `{'вкл' if st['auto_memory'] else 'выкл'}`\n"
-        f"💾 Фактов: `{len(facts)}`\n"
-        f"📝 Заметок: `{notes_cnt}`\n"
-        f"⏰ Напоминаний: `{rem_cnt}`\n"
-        f"🔑 Groq-ключей: `{len(GROQ_KEYS)}`\n"
-        f"🔑 OpenRouter-ключей: `{len(OR_KEYS)}`"
+        f"📊 <b>СТАТУС</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"⏱ Аптайм: <code>{uptime} сек</code>\n"
+        f"🤖 Модель: <b>{MODELS[st['model']]['name']}</b>\n"
+        f"🎭 Персона: <b>{st['persona']}</b>\n"
+        f"🌡 Температура: <code>{st['temperature']}</code>\n"
+        f"📏 Стиль: <b>{st['style']}</b>\n"
+        f"🌐 Язык: <b>{st['lang']}</b>\n"
+        f"🧠 Авто-память: <b>{'вкл' if st['auto_memory'] else 'выкл'}</b>\n"
+        f"💾 Фактов: <code>{len(facts)}</code>\n"
+        f"📝 Заметок: <code>{notes_cnt}</code>\n"
+        f"⏰ Напоминаний: <code>{rem_cnt}</code>\n"
+        f"🔑 OpenRouter-ключей: <code>{len(OR_KEYS)}</code>\n"
+        f"🔑 Groq-ключей: <code>{len(GROQ_KEYS)}</code>"
     )
-    bot.send_message(message.chat.id, text, parse_mode="Markdown")
+    bot.send_message(message.chat.id, text, parse_mode="HTML")
 
 # ================= ТЕКСТ =================
 user_states = {}
 
 @bot.message_handler(func=lambda m: True)
 def handle_text(message):
-    if message.from_user.id != ADMIN_ID: return
+    if message.from_user.id != ADMIN_ID:
+        return
     text = (message.text or "").strip()
-    if not text or text.startswith("/"): return
+    if not text or text.startswith("/"):
+        return
     state = user_states.get(ADMIN_ID, "menu")
 
     if state == "waiting_note":
@@ -846,9 +944,9 @@ def handle_text(message):
             conn = db(); c = conn.cursor()
             c.execute("INSERT INTO notes (user_id, title, content, created_at) VALUES (?, ?, ?, ?)", (ADMIN_ID, title, content, datetime.now().strftime("%d.%m %H:%M")))
             conn.commit(); conn.close()
-            bot.reply_to(message, f"✅ Заметка '{title}' сохранена.")
+            bot.reply_to(message, f"✅ Заметка '<b>{formatting.escape_html(title)}</b>' сохранена.", parse_mode="HTML")
         except Exception:
-            bot.reply_to(message, "❌ Не понял формат. Напиши так: `Название: текст` (например: `Steam: пароль 12345`).", parse_mode="Markdown")
+            bot.reply_to(message, "❌ Не понял формат. Напиши так: <code>Название: текст</code> (например: <code>Steam: пароль 12345</code>).", parse_mode="HTML")
         return
 
     if state == "waiting_reminder":
@@ -858,41 +956,41 @@ def handle_text(message):
             rem_text, when = parts[0].strip(), parts[1].strip()
             dt = parse_when(when)
             if not dt:
-                bot.reply_to(message, "❌ Не понял время. Примеры: `20:00`, `завтра 09:00`, `через 10 минут`. Формат: `текст | время`.", parse_mode="Markdown")
+                bot.reply_to(message, "❌ Не понял время. Примеры: <code>20:00</code>, <code>завтра 09:00</code>, <code>через 10 минут</code>. Формат: <code>текст | время</code>.", parse_mode="HTML")
                 return
             conn = db(); c = conn.cursor()
             c.execute("INSERT INTO reminders (user_id, text, remind_at, sent) VALUES (?, ?, ?, 0)", (ADMIN_ID, rem_text, int(dt.timestamp())))
             conn.commit(); conn.close()
-            bot.reply_to(message, f"✅ Напоминание на {dt.strftime('%d.%m %H:%M')}: {rem_text}")
+            bot.reply_to(message, f"⏰ Напоминание на <b>{dt.strftime('%d.%m %H:%M')}</b>:\n{formatting.escape_html(rem_text)}", parse_mode="HTML")
         except Exception:
-            bot.reply_to(message, "❌ Не понял формат. Напиши так: `Сделать ДЗ | 20:00` (текст | время).", parse_mode="Markdown")
+            bot.reply_to(message, "❌ Не понял формат. Напиши так: <code>Сделать ДЗ | 20:00</code> (текст | время).", parse_mode="HTML")
         return
 
     if state == "waiting_nft_price":
         user_states[ADMIN_ID] = "menu"
         res = execute_tool("nft_price", {"collection": text.lower()})
-        send_long(message.chat.id, res)
+        send_long(message.chat.id, res, parse_mode="HTML")
         return
 
     if state == "waiting_custom_persona":
         user_states[ADMIN_ID] = "menu"
         set_setting("persona", "custom")
         set_setting("custom_persona", text)
-        bot.reply_to(message, "✅ Своя персона сохранена.")
+        bot.reply_to(message, "✅ <b>Своя персона сохранена.</b>", parse_mode="HTML")
         return
 
     if not AI_SEMAPHORE.acquire(blocking=False):
         bot.reply_to(message, "⏳ Подожди, я ещё думаю над прошлым запросом.")
         return
-    msg = bot.reply_to(message, "🧠 Думаю...")
+    msg = bot.reply_to(message, "🧠 <i>Думаю...</i>", parse_mode="HTML")
     def run_agent():
         try:
             reply = agent_reply(text)
             try: bot.delete_message(message.chat.id, msg.message_id)
             except Exception: pass
-            send_long(message.chat.id, reply)
+            send_long(message.chat.id, reply, parse_mode="HTML")
         except Exception as e:
-            try: bot.edit_message_text(humanize_error(e, "агент"), message.chat.id, msg.message_id)
+            try: bot.edit_message_text(humanize_error(e, "агент"), message.chat.id, msg.message_id, parse_mode="HTML")
             except Exception: pass
         finally:
             AI_SEMAPHORE.release()
@@ -902,20 +1000,21 @@ def handle_text(message):
 @bot.callback_query_handler(func=lambda call: True)
 def handler(call):
     bot.answer_callback_query(call.id)
-    if call.from_user.id != ADMIN_ID: return
+    if call.from_user.id != ADMIN_ID:
+        return
     data = call.data
 
     if data == "help_main":
-        send_long(call.message.chat.id, HELP_TEXT)
+        send_long(call.message.chat.id, HELP_TEXT, parse_mode="HTML")
         return
     if data == "help_ai":
-        bot.send_message(call.message.chat.id, "🧠 В этом разделе можно выбрать модель, персону, посмотреть память и очистить чат. Напиши задачу — агент сам вызовет нужный инструмент.")
+        bot.send_message(call.message.chat.id, "🧠 <b>Раздел ИИ</b>\nВыбери модель, персону, посмотри память или очисти чат. Напиши задачу — агент сам вызовет инструмент.", parse_mode="HTML")
         return
     if data == "help_nft":
-        bot.send_message(call.message.chat.id, "🕵️ NFT: анализ цены (GetGems, Portals, TGMrkt, Fragment), баланс TON-кошелька и ссылки на маркеты.")
+        bot.send_message(call.message.chat.id, "🕵️ <b>NFT</b>\nАнализ цены (GetGems, Portals, TGMrkt, Fragment), баланс TON-кошелька и ссылки на маркеты.", parse_mode="HTML")
         return
     if data == "help_basic":
-        bot.send_message(call.message.chat.id, "📦 Базовое: заметки, напоминания, расписание, звонки, поиск, калькулятор, конвертер валют, время.")
+        bot.send_message(call.message.chat.id, "📦 <b>Базовое</b>\nЗаметки, напоминания, расписание, звонки, поиск, калькулятор, конвертер валют, время.", parse_mode="HTML")
         return
 
     if data == "back_main":
@@ -926,19 +1025,19 @@ def handler(call):
         return
 
     if data == "menu_ai":
-        bot.edit_message_text("🧠 **Раздел ИИ**\nПросто напиши любую задачу. Или выбери опцию:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu())
+        bot.edit_message_text("🧠 <b>Раздел ИИ</b>\nПросто напиши любую задачу. Или выбери опцию:", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=ai_menu())
         return
     if data == "ai_models":
-        bot.edit_message_text("⚙️ Выбери модель:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=models_menu())
+        bot.edit_message_text("⚙️ <b>Выбери модель:</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=models_menu())
         return
     if data.startswith("set_model_"):
         key = data.replace("set_model_", "")
         if key in MODELS:
             set_setting("model", key)
-            bot.edit_message_text(f"✅ Модель: {MODELS[key]['name']}", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=models_menu())
+            bot.edit_message_text(f"✅ Модель: <b>{MODELS[key]['name']}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=models_menu())
         return
     if data == "ai_personas":
-        bot.edit_message_text("🎭 Выбери персону:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=personas_menu())
+        bot.edit_message_text("🎭 <b>Выбери персону:</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=personas_menu())
         return
     if data.startswith("set_persona_"):
         key = data.replace("set_persona_", "")
@@ -947,31 +1046,33 @@ def handler(call):
             bot.edit_message_text("✏️ Напиши описание своей персоны (например: 'Ты — пират и говоришь как капитан').", call.message.chat.id, call.message.message_id)
         elif key in PERSONAS:
             set_setting("persona", key)
-            bot.edit_message_text(f"✅ Персона: {key}", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=personas_menu())
+            bot.edit_message_text(f"✅ Персона: <b>{key}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=personas_menu())
         return
     if data == "ai_memory":
         facts = get_facts()
-        txt = "🧠 **Память:**\n\n" + ("\n".join(f"- {f}" for f in facts) if facts else "Пусто.")
-        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu())
+        txt = "🧠 <b>Память:</b>\n\n" + ("\n".join(f"• {formatting.escape_html(f)}" for f in facts) if facts else "Пусто.")
+        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=ai_menu())
         return
     if data == "ai_clear":
         clear_history()
-        bot.edit_message_text("🧹 История чата очищена.", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=ai_menu())
+        bot.edit_message_text("🧹 <b>История чата очищена.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=ai_menu())
         return
 
     if data == "menu_nft":
-        bot.edit_message_text("🕵️ **NFT**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=nft_menu())
+        bot.edit_message_text("🕵️ <b>NFT</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=nft_menu())
         return
     if data == "nft_price_prompt":
         user_states[ADMIN_ID] = "waiting_nft_price"
-        bot.edit_message_text("📊 Введи название коллекции (например: `plushpepe`):", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+        bot.edit_message_text("📊 Введи название коллекции (например: <code>plushpepe</code>):", call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
     if data == "wallet":
-        msg = bot.send_message(call.message.chat.id, "⏳ Проверяю баланс...")
+        msg = bot.send_message(call.message.chat.id, "⏳ <i>Проверяю баланс...</i>", parse_mode="HTML")
         def run_wallet():
             res = get_fast_balance()
-            try: bot.edit_message_text(res, call.message.chat.id, msg.message_id, parse_mode="Markdown", reply_markup=nft_menu())
-            except Exception: bot.send_message(call.message.chat.id, res)
+            try:
+                bot.edit_message_text(res, call.message.chat.id, msg.message_id, parse_mode="HTML", reply_markup=nft_menu())
+            except Exception:
+                bot.send_message(call.message.chat.id, res, parse_mode="HTML")
         threading.Thread(target=run_wallet, daemon=True).start()
         return
     if data == "markets":
@@ -979,32 +1080,32 @@ def handler(call):
         m.add(InlineKeyboardButton("🟢 GetGems", url="https://getgems.io"), InlineKeyboardButton("🟣 Portals", url="https://t.me/portals"))
         m.add(InlineKeyboardButton("🔵 TGMrkt", url="https://mrkt.land"), InlineKeyboardButton("🟠 Fragment", url="https://fragment.com/gifts"))
         m.add(InlineKeyboardButton("⬅️ Назад", callback_data="menu_nft"))
-        bot.edit_message_text("🌐 Маркеты:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=m)
+        bot.edit_message_text("🌐 <b>Маркеты:</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=m)
         return
 
     if data == "menu_basic":
-        bot.edit_message_text("📦 **Базовое**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=basic_menu())
+        bot.edit_message_text("📦 <b>Базовое</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=basic_menu())
         return
     if data == "basic_notes":
-        bot.edit_message_text("📝 **Заметки**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=notes_menu())
+        bot.edit_message_text("📝 <b>Заметки</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=notes_menu())
         return
     if data == "basic_reminders":
-        bot.edit_message_text("⏰ **Напоминания**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=reminders_menu())
+        bot.edit_message_text("⏰ <b>Напоминания</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=reminders_menu())
         return
     if data == "basic_schedule":
-        bot.edit_message_text("📅 **Расписание**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=schedule_menu())
+        bot.edit_message_text("📅 <b>Расписание</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=schedule_menu())
         return
     if data == "schedule_today":
         res = execute_tool("schedule", {"day": "today"})
-        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=schedule_menu())
+        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=schedule_menu())
         return
     if data == "schedule_tomorrow":
         res = execute_tool("schedule", {"day": "tomorrow"})
-        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=schedule_menu())
+        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=schedule_menu())
         return
     if data == "bells":
         res = execute_tool("bells", {})
-        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=schedule_menu())
+        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=schedule_menu())
         return
     if data == "basic_search":
         user_states[ADMIN_ID] = "menu"
@@ -1012,84 +1113,85 @@ def handler(call):
         return
     if data == "basic_calc":
         user_states[ADMIN_ID] = "menu"
-        bot.edit_message_text("🧮 Напиши выражение (например: 2+2*10).", call.message.chat.id, call.message.message_id)
+        bot.edit_message_text("🧮 Напиши выражение (например: <code>2+2*10</code>).", call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
     if data == "basic_convert":
         user_states[ADMIN_ID] = "menu"
-        bot.edit_message_text("💱 Напиши: 100 RUB TON", call.message.chat.id, call.message.message_id)
+        bot.edit_message_text("💱 Напиши: <code>100 RUB TON</code>", call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
     if data == "time_now":
         res = execute_tool("time_now", {})
-        bot.edit_message_text(f"🕒 {res}", call.message.chat.id, call.message.message_id, reply_markup=basic_menu())
+        bot.edit_message_text(f"🕒 {res}", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=basic_menu())
         return
 
     if data == "add_note":
         user_states[ADMIN_ID] = "waiting_note"
-        bot.edit_message_text("✍️ Введи: Название: текст (например: `Steam: пароль 12345`)", call.message.chat.id, call.message.message_id)
+        bot.edit_message_text("✍️ Введи: <code>Название: текст</code> (например: <code>Steam: пароль 12345</code>)", call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
     if data == "view_notes":
         conn = db(); c = conn.cursor()
         c.execute("SELECT title, content, created_at FROM notes WHERE user_id=? ORDER BY id DESC", (ADMIN_ID,))
         rows = c.fetchall(); conn.close()
         if not rows:
-            bot.edit_message_text("📭 Заметок нет.", call.message.chat.id, call.message.message_id, reply_markup=notes_menu()); return
-        txt = "📝 **Заметки:**\n━━━━━━━━━━━━━━━━━━━━━━\n"
+            bot.edit_message_text("📭 <b>Заметок нет.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=notes_menu()); return
+        txt = "📝 <b>Заметки:</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
         for t, ct, cr in rows[:30]:
-            txt += f"🔹 **{t}** ({cr})\n`{ct}`\n\n"
-        if len(txt) > 4000: txt = txt[:4000] + "\n..."
-        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=notes_menu())
+            txt += f"🔹 <b>{formatting.escape_html(t)}</b> ({cr})\n<code>{formatting.escape_html(ct)}</code>\n\n"
+        if len(txt) > 4000:
+            txt = txt[:4000] + "\n..."
+        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=notes_menu())
         return
 
     if data == "add_reminder_prompt":
         user_states[ADMIN_ID] = "waiting_reminder"
-        bot.edit_message_text("⏰ Введи: текст | время (например: `Сделать ДЗ | 20:00`)", call.message.chat.id, call.message.message_id)
+        bot.edit_message_text("⏰ Введи: <code>текст | время</code> (например: <code>Сделать ДЗ | 20:00</code>)", call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
     if data == "list_reminders":
         res = execute_tool("list_reminders", {})
-        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, reply_markup=reminders_menu())
+        bot.edit_message_text(res, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=reminders_menu())
         return
 
     if data == "menu_settings":
-        bot.edit_message_text("⚙️ **Настройки**\nНажми кнопку или используй команды (/help).", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=settings_menu())
+        bot.edit_message_text("⚙️ <b>Настройки</b>\nНажми кнопку или используй команды (/help).", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "cycle_temp":
         st = get_settings(); vals = [0.0, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3]
         cur = float(st["temperature"])
         nxt = vals[(vals.index(cur) + 1) % len(vals)] if cur in vals else 0.7
         set_setting("temperature", nxt)
-        bot.edit_message_text(f"🌡 Температура: {nxt}", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text(f"🌡 Температура: <b>{nxt}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "cycle_style":
         st = get_settings(); vals = ["short","normal","detailed"]
         nxt = vals[(vals.index(st["style"]) + 1) % len(vals)] if st["style"] in vals else "normal"
         set_setting("style", nxt)
-        bot.edit_message_text(f"📏 Стиль: {nxt}", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text(f"📏 Стиль: <b>{nxt}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "cycle_lang":
         st = get_settings(); nxt = "en" if st["lang"] == "ru" else "ru"
         set_setting("lang", nxt)
-        bot.edit_message_text(f"🌐 Язык: {nxt}", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text(f"🌐 Язык: <b>{nxt}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "toggle_auto_memory":
         st = get_settings(); new = 0 if st["auto_memory"] else 1
         set_setting("auto_memory", new)
-        bot.edit_message_text(f"🧠 Авто-память: {'вкл' if new else 'выкл'}", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text(f"🧠 Авто-память: <b>{'вкл' if new else 'выкл'}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "clear_history_btn":
         clear_history()
-        bot.edit_message_text("🧹 История очищена.", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text("🧹 <b>История очищена.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "clear_memory_btn":
         clear_facts()
-        bot.edit_message_text("🧠 Память очищена.", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text("🧠 <b>Память очищена.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "clear_notes_btn":
         conn = db(); c = conn.cursor(); c.execute("DELETE FROM notes WHERE user_id=?", (ADMIN_ID,)); conn.commit(); conn.close()
-        bot.edit_message_text("📝 Заметки очищены.", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text("📝 <b>Заметки очищены.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "clear_reminders_btn":
         conn = db(); c = conn.cursor(); c.execute("DELETE FROM reminders WHERE user_id=?", (ADMIN_ID,)); conn.commit(); conn.close()
-        bot.edit_message_text("⏰ Напоминания очищены.", call.message.chat.id, call.message.message_id, reply_markup=settings_menu())
+        bot.edit_message_text("⏰ <b>Напоминания очищены.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=settings_menu())
         return
     if data == "status_btn":
         cmd_status(call.message)
@@ -1106,7 +1208,7 @@ def reminder_worker():
             rows = c.fetchall()
             for rid, uid, text in rows:
                 try:
-                    bot.send_message(uid, f"⏰ **Напоминание:**\n{text}", parse_mode="Markdown")
+                    bot.send_message(uid, f"⏰ <b>Напоминание:</b>\n{formatting.escape_html(text)}", parse_mode="HTML")
                 except Exception:
                     pass
                 c.execute("UPDATE reminders SET sent=1 WHERE id=?", (rid,))
