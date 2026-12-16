@@ -6,3 +6,6 @@ ton-core
 requests
 openai
 ddgs
+pypdf
+openpyxl
+gTTS
