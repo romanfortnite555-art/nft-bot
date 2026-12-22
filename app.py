@@ -1,4 +1,4 @@
-import os, re, json, time, random, sqlite3, threading, base64, io, hashlib, shutil, csv, traceback, requests
+import os, re, json, time, random, sqlite3, threading, base64, io, hashlib, shutil, requests, traceback
 from collections import deque
 from datetime import datetime, timedelta
 import telebot
@@ -30,13 +30,15 @@ GITHUB_BRANCH = os.environ.get('GITHUB_BRANCH', 'main')
 RENDER_HOOK = os.environ.get('RENDER_DEPLOY_HOOK', '')
 
 MODELS = {
- "openrouter_free":{"name":"OpenRouter: Free Router","url":"https://openrouter.ai/api/v1","model":"openrouter/free","keys":OR_KEYS,"prov":"or"},
- "or_llama31":{"name":"OR: Llama 3.1 8B","url":"https://openrouter.ai/api/v1","model":"meta-llama/llama-3.1-8b-instruct:free","keys":OR_KEYS,"prov":"or"},
- "or_gemma":{"name":"OR: Gemma 3 12B","url":"https://openrouter.ai/api/v1","model":"google/gemma-3-12b-it:free","keys":OR_KEYS,"prov":"or"},
- "or_mistral":{"name":"OR: Mistral 7B","url":"https://openrouter.ai/api/v1","model":"mistralai/mistral-7b-instruct:free","keys":OR_KEYS,"prov":"or"},
- "groq_qwen":{"name":"Groq: Qwen 3.8","url":"https://api.groq.com/openai/v1","model":"qwen/qwen3.8-27b","keys":GROQ_KEYS,"prov":"gq"},
- "groq_llama70":{"name":"Groq: Llama 3.3 70B","url":"https://api.groq.com/openai/v1","model":"llama-3.3-70b-versatile","keys":GROQ_KEYS,"prov":"gq"},
- "groq_llama8":{"name":"Groq: Llama 3.1 8B","url":"https://api.groq.com/openai/v1","model":"llama-3.1-8b-instant","keys":GROQ_KEYS,"prov":"gq"},
+ "grok_free": {"name":"Грок — быстрый чат","desc":"xAI Grok, бесплатно","url":"https://openrouter.ai/api/v1","model":"x-ai/grok-2-1212:free","keys":OR_KEYS,"prov":"or"},
+ "grok_mini": {"name":"Грок Мини — быстрый","desc":"xAI Grok mini","url":"https://openrouter.ai/api/v1","model":"x-ai/grok-3-mini-beta:free","keys":OR_KEYS,"prov":"or"},
+ "or_free": {"name":"Опенроутер Авто","desc":"сам выбирает бесплатную модель","url":"https://openrouter.ai/api/v1","model":"openrouter/free","keys":OR_KEYS,"prov":"or"},
+ "llama31": {"name":"Лама 3.1 — универсал","desc":"умные ответы, 8B","url":"https://openrouter.ai/api/v1","model":"meta-llama/llama-3.1-8b-instruct:free","keys":OR_KEYS,"prov":"or"},
+ "gemma3": {"name":"Гемма 3 — короткие задачи","desc":"Google Gemma 12B","url":"https://openrouter.ai/api/v1","model":"google/gemma-3-12b-it:free","keys":OR_KEYS,"prov":"or"},
+ "mistral": {"name":"Мистраль — лёгкий","desc":"Mistral 7B","url":"https://openrouter.ai/api/v1","model":"mistralai/mistral-7b-instruct:free","keys":OR_KEYS,"prov":"or"},
+ "gq_qwen": {"name":"Грок-Квен — быстрый","desc":"Groq Qwen 3.8","url":"https://api.groq.com/openai/v1","model":"qwen/qwen3.8-27b","keys":GROQ_KEYS,"prov":"gq"},
+ "gq_llama70": {"name":"Грок Лама 70B — умный","desc":"Groq Llama 3.3 70B","url":"https://api.groq.com/openai/v1","model":"llama-3.3-70b-versatile","keys":GROQ_KEYS,"prov":"gq"},
+ "gq_llama8": {"name":"Грок Лама 8B — лёгкий","desc":"Groq Llama 3.1 8B","url":"https://api.groq.com/openai/v1","model":"llama-3.1-8b-instant","keys":GROQ_KEYS,"prov":"gq"},
 }
 
 PERSONAS = {
@@ -54,11 +56,12 @@ PERSONAS = {
 
 SCOLS = ["model","persona","custom_persona","temperature","style","lang","auto_memory","tz_offset",
  "training_mode","voice_out","menu_msg_id","last_collection","teapi_mark","digest_m_date","digest_e_date",
- "backup_date","compact","last_action","questions","games_won","habits_done","unlocked"]
-DEF = {"model":"openrouter_free","persona":"vasya","custom_persona":"","temperature":0.7,"style":"normal",
- "lang":"ru","auto_memory":1,"tz_offset":3,"training_mode":0,"voice_out":0,"menu_msg_id":0,
+ "backup_date","compact","last_action","questions","games_won","habits_done","unlocked","total_requests","today_requests","today_date"]
+DEF = {"model":"or_free","persona":"vasya","custom_persona":"","temperature":0.7,"style":"normal",
+ "lang":"ru","auto_memory":1,"tz_offset":3,"training_mode":0,"voice_out":1,"menu_msg_id":0,
  "last_collection":"","teapi_mark":0,"digest_m_date":"","digest_e_date":"","backup_date":"",
- "compact":0,"last_action":"","questions":0,"games_won":0,"habits_done":0,"unlocked":""}
+ "compact":0,"last_action":"","questions":0,"games_won":0,"habits_done":0,"unlocked":"",
+ "total_requests":0,"today_requests":0,"today_date":""}
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
@@ -66,7 +69,7 @@ AI_SEM = threading.Semaphore(5)
 key_lock = threading.Lock(); key_index = {}
 game_state = {}; user_states = {}
 gifts = None; ME_ID = 0; _last_db_hash = ""
-NFT_CACHE = {}; RL = {}; CB_SEEN = {}
+NFT_CACHE = {}; RL = {}; CB_SEEN = {}; AI_CACHE = {}
 LOG_LINES = deque(maxlen=200)
 
 def log_err(where, e):
@@ -83,7 +86,7 @@ def RQ(method, url, **kw):
     except Exception as e:
         log_err(f"HTTP {method} {url[:60]}", e); return None
 
-def rate_ok(uid, limit=15, per=60):
+def rate_ok(uid, limit=40, per=60):
     now = time.time(); lst = [t for t in RL.get(uid, []) if now - t < per]
     RL[uid] = lst
     if len(lst) >= limit: return False
@@ -102,11 +105,10 @@ def db(): return sqlite3.connect('nft_bot.db', check_same_thread=False)
 def init_db():
     try:
         conn = db(); c = conn.cursor()
-        c.execute("PRAGMA integrity_check")
         c.executescript('''
         CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, content TEXT, created_at TEXT, tags TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, remind_at INTEGER, sent INTEGER DEFAULT 0, repeat TEXT DEFAULT 'once', priority TEXT DEFAULT 'normal', kind TEXT DEFAULT 'rem');
-        CREATE TABLE IF NOT EXISTS settings (user_id INTEGER PRIMARY KEY, model TEXT DEFAULT 'openrouter_free', persona TEXT DEFAULT 'vasya', custom_persona TEXT DEFAULT '', temperature REAL DEFAULT 0.7, style TEXT DEFAULT 'normal', lang TEXT DEFAULT 'ru', auto_memory INTEGER DEFAULT 1, tz_offset INTEGER DEFAULT 3, training_mode INTEGER DEFAULT 0, voice_out INTEGER DEFAULT 0, menu_msg_id INTEGER DEFAULT 0, last_collection TEXT DEFAULT '', teapi_mark INTEGER DEFAULT 0, digest_m_date TEXT DEFAULT '', digest_e_date TEXT DEFAULT '', backup_date TEXT DEFAULT '', compact INTEGER DEFAULT 0, last_action TEXT DEFAULT '', questions INTEGER DEFAULT 0, games_won INTEGER DEFAULT 0, habits_done INTEGER DEFAULT 0, unlocked TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS settings (user_id INTEGER PRIMARY KEY, model TEXT DEFAULT 'or_free', persona TEXT DEFAULT 'vasya', custom_persona TEXT DEFAULT '', temperature REAL DEFAULT 0.7, style TEXT DEFAULT 'normal', lang TEXT DEFAULT 'ru', auto_memory INTEGER DEFAULT 1, tz_offset INTEGER DEFAULT 3, training_mode INTEGER DEFAULT 0, voice_out INTEGER DEFAULT 1, menu_msg_id INTEGER DEFAULT 0, last_collection TEXT DEFAULT '', teapi_mark INTEGER DEFAULT 0, digest_m_date TEXT DEFAULT '', digest_e_date TEXT DEFAULT '', backup_date TEXT DEFAULT '', compact INTEGER DEFAULT 0, last_action TEXT DEFAULT '', questions INTEGER DEFAULT 0, games_won INTEGER DEFAULT 0, habits_done INTEGER DEFAULT 0, unlocked TEXT DEFAULT '', total_requests INTEGER DEFAULT 0, today_requests INTEGER DEFAULT 0, today_date TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, fact TEXT);
         CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, role TEXT, content TEXT, ts INTEGER);
         CREATE TABLE IF NOT EXISTS learned (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, trigger TEXT, response TEXT);
@@ -118,6 +120,9 @@ def init_db():
         c.execute("INSERT OR IGNORE INTO settings (user_id) VALUES (?)", (ADMIN_ID,))
         for col, typ in [("kind","TEXT DEFAULT 'rem'")]:
             try: c.execute(f"ALTER TABLE reminders ADD COLUMN {col} {typ}")
+            except Exception: pass
+        for col, typ in [("total_requests","INTEGER DEFAULT 0"),("today_requests","INTEGER DEFAULT 0"),("today_date","TEXT DEFAULT ''")]:
+            try: c.execute(f"ALTER TABLE settings ADD COLUMN {col} {typ}")
             except Exception: pass
         conn.commit(); conn.close()
     except Exception as e: log_err("init_db", e)
@@ -147,19 +152,40 @@ def bump_counter(key, delta=1):
     set_setting(key, cur + delta)
     check_achievements()
 
+def inc_requests():
+    st = get_settings(); today = now_local().strftime("%Y-%m-%d")
+    total = int(st.get("total_requests") or 0) + 1
+    today_n = int(st.get("today_requests") or 0)
+    if st.get("today_date") != today: today_n = 0
+    set_setting("total_requests", total)
+    set_setting("today_requests", today_n + 1)
+    set_setting("today_date", today)
+
+def limits_text():
+    st = get_settings(); cfg = MODELS.get(st["model"], {})
+    name = cfg.get("name", "—"); desc = cfg.get("desc", "")
+    total = int(st.get("total_requests") or 0); today_n = int(st.get("today_requests") or 0)
+    if st.get("today_date") != now_local().strftime("%Y-%m-%d"): today_n = 0
+    return (
+        f"📈 <b>Запросы</b>\n"
+        f"• Всего: <code>{total}</code>\n"
+        f"• Сегодня: <code>{today_n}</code>\n"
+        f"• Модель: <b>{name}</b> — <i>{desc}</i>\n\n"
+        f"<i>Внешние лимиты задаёт провайдер (OpenRouter/Groq). "
+        f"При 429 бот сам переключится на другую модель.</i>")
+
 ACH = {
  "first_q":{"q":1,"name":"🐣 Первый вопрос","field":"questions"},
- "ten_q":{"q":10,"name":"🗣 Болтун (10 вопросов)","field":"questions"},
- "fifty_q":{"q":50,"name":"📢 Оратор (50 вопросов)","field":"questions"},
- "five_wins":{"q":5,"name":"🏆 Победитель (5 побед)","field":"games_won"},
- "twenty_wins":{"q":20,"name":"👑 Чемпион (20 побед)","field":"games_won"},
- "habit3":{"q":3,"name":"💪 Привычка растёт (3)","field":"habits_done"},
+ "ten_q":{"q":10,"name":"🗣 Болтун (10)","field":"questions"},
+ "fifty_q":{"q":50,"name":"📢 Оратор (50)","field":"questions"},
+ "five_wins":{"q":5,"name":"🏆 Победитель (5)","field":"games_won"},
+ "twenty_wins":{"q":20,"name":"👑 Чемпион (20)","field":"games_won"},
+ "habit3":{"q":3,"name":"💪 Привычка (3)","field":"habits_done"},
  "habit10":{"q":10,"name":"🔥 Мастер привычек (10)","field":"habits_done"},
 }
 
 def check_achievements():
-    st = get_settings()
-    unlocked = [x for x in (st["unlocked"] or "").split(",") if x]
+    st = get_settings(); unlocked = [x for x in (st["unlocked"] or "").split(",") if x]
     new = []
     for k, a in ACH.items():
         if k not in unlocked and (st[a["field"]] or 0) >= a["q"]:
@@ -413,8 +439,7 @@ def convert(amount, fc, tc):
 def rates_text():
     r1 = RQ('get', "https://api.coingecko.com/api/v3/simple/price?ids=the-open-network,bitcoin,ethereum&vs_currencies=usd,rub")
     if not r1: return "Курсы: нет связи."
-    j = r1.json()
-    lines = ["💱 <b>Курсы</b>"]
+    j = r1.json(); lines = ["💱 <b>Курсы</b>"]
     for k, label in [("the-open-network","TON"),("bitcoin","BTC"),("ethereum","ETH")]:
         v = j.get(k, {})
         lines.append(f"• {label}: <code>${v.get('usd','—')}</code> · <code>{v.get('rub','—')}₽</code>")
@@ -424,10 +449,8 @@ def weather_text(city):
     if not city: return "Укажи город."
     r = RQ('get', "https://geocoding-api.open-meteo.com/v1/search", params={"name": city, "count": 1, "language": "ru"})
     if not r or not r.json().get("results"): return f"Город «{city}» не найден."
-    j = r.json()["results"][0]
-    lat, lon = j["latitude"], j["longitude"]; name = j.get("name", city)
-    w = RQ('get', "https://api.open-meteo.com/v1/forecast", params={
-        "latitude":lat,"longitude":lon,"current":"temperature_2m,wind_speed_10m,weather_code","timezone":"auto"})
+    j = r.json()["results"][0]; lat, lon = j["latitude"], j["longitude"]; name = j.get("name", city)
+    w = RQ('get', "https://api.open-meteo.com/v1/forecast", params={"latitude":lat,"longitude":lon,"current":"temperature_2m,wind_speed_10m","timezone":"auto"})
     if not w: return "Погода: нет связи."
     cw = w.json().get("current", {})
     return f"🌤 <b>{name}</b>\n🌡 <code>{cw.get('temperature_2m','—')}°C</code>\n💨 <code>{cw.get('wind_speed_10m','—')} км/ч</code>"
@@ -446,8 +469,7 @@ QUOTES = ["Не откладывай на завтра то, что можно �
  "Трудности — это не препятствие, а ступеньки.",
  "Не сравнивай себя с другими. Сравнивай с собой вчерашним."]
 
-def quote_of_day():
-    return "💭 <i>" + QUOTES[now_local().day % len(QUOTES)] + "</i>"
+def quote_of_day(): return "💭 <i>" + QUOTES[now_local().day % len(QUOTES)] + "</i>"
 
 CHEATS = {
  "дискриминант":"D = b² − 4ac; x = (−b ± √D)/(2a)",
@@ -472,8 +494,7 @@ CHEATS = {
 
 def cheats_text():
     out = ["📚 <b>Шпаргалки</b>"]
-    for k, v in CHEATS.items():
-        out.append(f"• <b>{k}</b>: <code>{v}</code>")
+    for k, v in CHEATS.items(): out.append(f"• <b>{k}</b>: <code>{v}</code>")
     return "\n".join(out)
 
 def gen_image(prompt):
@@ -697,8 +718,7 @@ def exec_tool(tool, args):
             yest = (now_local()-timedelta(days=1)).strftime("%Y-%m-%d")
             streak = streak+1 if last == yest else 1
             cur.execute("UPDATE habits SET streak=?, last_done=? WHERE id=?", (streak, today, hid))
-            conn.commit(); conn.close()
-            bump_counter("habits_done", 1)
+            conn.commit(); conn.close(); bump_counter("habits_done", 1)
             return f"✅ Серия «{n}»: {streak} дн."
         if tool == "habit_list":
             conn = db(); cur = conn.cursor(); cur.execute("SELECT name,streak,last_done FROM habits WHERE user_id=?", (ADMIN_ID,))
@@ -755,7 +775,7 @@ def agent_reply(text, ctx=""):
     if st["auto_memory"]:
         low = text.lower()
         if any(m in low for m in ["меня зовут","я из ","мне лет","я люблю","я учусь"]): add_fact(text.strip())
-    bump_counter("questions", 1)
+    bump_counter("questions", 1); inc_requests()
     set_setting("last_action", json.dumps({"k":"agent","t":text}, ensure_ascii=False))
     return final
 
@@ -783,18 +803,17 @@ SUMMARY = """📋 СВОДКА
 • следи за plushpepe ниже 8000
 • сводка — это сообщение
 
-Команды: /start /help /summary /status /logs /selfcheck /whatsnew /export /update
-/models /model /persona /temp /style /lang /voice /teapi /clear_*
+Команды: /start /help /summary /status /limits /logs /selfcheck /whatsnew /export /update
+/models /model /persona /temp /style /lang /voice_on /voice_off /teapi /clear_*
 Разделы: 🧠 ИИ · 🕵️ NFT · 📦 Базовое · 🎮 Игры · 🎓 Обучение · ⚙️ Настройки"""
 
 WHATSNEW = """🆕 ЧТО НОВОГО
-• Погода, курсы, перевод, цитата дня, шпаргалки 9 класс
-• Задачи (todo), ачивки, счётчики использования
-• Кнопка 🔁 Повторить, компактный режим
-• Лог ошибок (/logs), самопроверка (/selfcheck)
-• Резервная копия БД в Telegram
-• Fallback моделей, rate limit, кэш NFT
-• Авто-ретрай polling при 409 и сети"""
+• Русские фразы-команды: «старт», «меню», «лимиты», «статус», «сводка»…
+• Общий счётчик запросов (всего/сегодня) в /status и /limits
+• Подписи моделей: за что отвечает каждая
+• Голос по умолчанию вкл (/voice_off, /voice_on)
+• Внутренний лимит поднят до 40/мин
+• Fallback моделей при 429"""
 
 CAPTION = ("👑 <b>ВАСЯ</b> 👑\n━━━━━━━━━━━━━━━━━━━━━━\n"
  "Пиши задачу — или выбери раздел:\n"
@@ -813,7 +832,7 @@ def kb_ai():
     m.add(InlineKeyboardButton("⚙️ Модель", callback_data="ai_models"), InlineKeyboardButton("🎭 Персона", callback_data="ai_personas"),
           InlineKeyboardButton("🧠 Память", callback_data="ai_memory"), InlineKeyboardButton("🧹 Очистить чат", callback_data="ai_clear"),
           InlineKeyboardButton("🔊 Голос", callback_data="toggle_voice"), InlineKeyboardButton("🏷 TEAPI", callback_data="toggle_teapi"),
-          InlineKeyboardButton("✖ Закрыть", callback_data="close"))
+          InlineKeyboardButton("📈 Запросы", callback_data="do_limits"), InlineKeyboardButton("✖ Закрыть", callback_data="close"))
     return m
 
 def kb_nft():
@@ -863,13 +882,15 @@ def kb_set():
           InlineKeyboardButton(f"📐 {'компакт' if st['compact'] else 'обычно'}", callback_data="tog_compact"),
           InlineKeyboardButton("🧹 История", callback_data="clr_hist"), InlineKeyboardButton("🧠 Факты", callback_data="clr_facts"),
           InlineKeyboardButton("📝 Заметки", callback_data="clr_notes"), InlineKeyboardButton("⏰ Напоминания", callback_data="clr_rem"),
-          InlineKeyboardButton("📊 Статус", callback_data="do_status"), InlineKeyboardButton("🧪 Selfcheck", callback_data="do_selfcheck"),
-          InlineKeyboardButton("📜 Логи", callback_data="do_logs"), InlineKeyboardButton("✖ Закрыть", callback_data="close"))
+          InlineKeyboardButton("📊 Статус", callback_data="do_status"), InlineKeyboardButton("📈 Запросы", callback_data="do_limits"),
+          InlineKeyboardButton("🧪 Selfcheck", callback_data="do_selfcheck"), InlineKeyboardButton("📜 Логи", callback_data="do_logs"),
+          InlineKeyboardButton("✖ Закрыть", callback_data="close"))
     return m
 
 def kb_models():
     m = InlineKeyboardMarkup(row_width=1); cur = get_settings()["model"]
-    for k, cfg in MODELS.items(): m.add(InlineKeyboardButton(("✅ " if k==cur else "")+cfg["name"], callback_data="setmodel_"+k))
+    for k, cfg in MODELS.items():
+        m.add(InlineKeyboardButton(("✅ " if k==cur else "") + cfg["name"] + " — " + cfg.get("desc",""), callback_data="setmodel_"+k))
     m.add(InlineKeyboardButton("✖ Закрыть", callback_data="close"))
     return m
 
@@ -998,9 +1019,7 @@ def send_main_menu(chat_id):
 def send_section(chat_id, text, kb): bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
 
 def repeat_kb():
-    m = InlineKeyboardMarkup(row_width=1)
-    m.add(InlineKeyboardButton("🔁 Повторить", callback_data="do_repeat"))
-    return m
+    return InlineKeyboardMarkup(row_width=1).add(InlineKeyboardButton("🔁 Повторить", callback_data="do_repeat"))
 
 @bot.message_handler(commands=['start'])
 def cmd_start(m):
@@ -1036,8 +1055,7 @@ def selfcheck_text():
         lines.append("✅ БД: ок")
     except Exception as e: lines.append(f"❌ БД: {e}")
     lines.append(f"🔑 Groq: {len(GROQ_KEYS)} · OR: {len(OR_KEYS)}")
-    st = get_settings()
-    cfg = MODELS.get(st["model"])
+    st = get_settings(); cfg = MODELS.get(st["model"])
     lines.append(f"🤖 Модель: {cfg['name'] if cfg else '—'}")
     if cfg and cfg.get("keys"):
         try:
@@ -1048,6 +1066,11 @@ def selfcheck_text():
     lines.append(f"🛠 GitHub: {'есть' if GITHUB_TOKEN else 'нет'} · Hook: {'есть' if RENDER_HOOK else 'нет'}")
     lines.append(f"⏱ Аптайм: {int(time.time()-START_TIME)} сек")
     return "\n".join(lines)
+
+@bot.message_handler(commands=['limits','requests'])
+def cmd_limits(m):
+    if m.from_user.id != ADMIN_ID: return
+    bot.send_message(m.chat.id, limits_text(), parse_mode="HTML", reply_markup=repeat_kb())
 
 @bot.message_handler(commands=['update'])
 def cmd_update(m):
@@ -1065,10 +1088,14 @@ def cmd_status(m):
     c.execute("SELECT COUNT(*) FROM habits WHERE user_id=?", (ADMIN_ID,)); hc = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM todo WHERE user_id=? AND done=0", (ADMIN_ID,)); tc = c.fetchone()[0]
     conn.close()
+    total_req = int(st.get("total_requests") or 0)
+    today_req = int(st.get("today_requests") or 0)
+    if st.get("today_date") != now_local().strftime("%Y-%m-%d"): today_req = 0
     t = (f"📊 <b>СТАТУС</b>\n⏱ {up} сек\n🤖 {MODELS[st['model']]['name']}\n🎭 {st['persona']}\n🌡 {st['temperature']} · 📏 {st['style']} · 🌐 {st['lang']}\n"
          f"🎓 {'вкл' if st['training_mode'] else 'выкл'} · 🔊 {'вкл' if st['voice_out'] else 'выкл'}\n"
          f"🧠 {len(get_facts())} · 📝 {nc} · ⏰ {rc} · 📚 {lc} · ✅ {hc} · 📋 {tc}\n"
          f"💬 Вопросов: {st['questions']} · 🏆 Побед: {st['games_won']} · 💪 Привычек: {st['habits_done']}\n"
+         f"📈 Запросов: всего {total_req}, сегодня {today_req}\n"
          f"🔑 OR: {len(OR_KEYS)} · Groq: {len(GROQ_KEYS)}")
     bot.send_message(m.chat.id, t, parse_mode="HTML", reply_markup=repeat_kb())
 
@@ -1077,6 +1104,16 @@ def cmd_voice(m):
     if m.from_user.id != ADMIN_ID: return
     v = 0 if get_settings()["voice_out"] else 1; set_setting("voice_out", v)
     bot.reply_to(m, f"🔊 Голос: {'вкл' if v else 'выкл'}")
+
+@bot.message_handler(commands=['voice_on'])
+def cmd_voice_on(m):
+    if m.from_user.id != ADMIN_ID: return
+    set_setting("voice_out", 1); bot.reply_to(m, "🔊 Голос вкл.")
+
+@bot.message_handler(commands=['voice_off'])
+def cmd_voice_off(m):
+    if m.from_user.id != ADMIN_ID: return
+    set_setting("voice_out", 0); bot.reply_to(m, "🔇 Голос выкл.")
 
 @bot.message_handler(commands=['teapi'])
 def cmd_teapi(m):
@@ -1087,7 +1124,7 @@ def cmd_teapi(m):
 @bot.message_handler(commands=['models'])
 def cmd_models(m):
     if m.from_user.id != ADMIN_ID: return
-    send_section(m.chat.id, "⚙️ Модель:", kb_models())
+    send_section(m.chat.id, "⚙️ Модель (нажми — выбери):", kb_models())
 
 @bot.message_handler(commands=['model'])
 def cmd_model(m):
@@ -1096,7 +1133,7 @@ def cmd_model(m):
     if len(p) < 2: return bot.reply_to(m, "Текущая: <b>"+MODELS[get_settings()['model']]['name']+"</b>", parse_mode="HTML")
     k = p[1].strip()
     if k not in MODELS: return bot.reply_to(m, "Неизвестная.")
-    set_setting("model", k); bot.reply_to(m, f"✅ {MODELS[k]['name']}")
+    set_setting("model", k); bot.reply_to(m, f"✅ {MODELS[k]['name']} — {MODELS[k]['desc']}")
 
 @bot.message_handler(commands=['persona'])
 def cmd_persona(m):
@@ -1172,6 +1209,7 @@ def on_cb(call):
         return
     if d in ("help","do_summary"): send_long(call.message.chat.id, SUMMARY); return
     if d == "do_status": cmd_status(call.message); return
+    if d == "do_limits": bot.send_message(call.message.chat.id, limits_text(), parse_mode="HTML"); return
     if d == "do_selfcheck": bot.send_message(call.message.chat.id, selfcheck_text(), parse_mode="HTML"); return
     if d == "do_logs": cmd_logs(call.message); return
     if d == "do_repeat":
@@ -1185,7 +1223,7 @@ def on_cb(call):
     if d == "open_nft": send_section(call.message.chat.id, "🕵️ <b>NFT</b>", kb_nft()); return
     if d == "open_basic": send_section(call.message.chat.id, "📦 <b>Базовое</b>", kb_basic()); return
     if d == "open_games": send_section(call.message.chat.id, "🎮 <b>Игры</b>", kb_games()); return
-    if d == "open_train": send_section(call.message.chat.id, "🎓 <b>Обучение</b>\nПиши: «запомни, что на привет отвечай Здравствуй».", kb_train()); return
+    if d == "open_train": send_section(call.message.chat.id, "🎓 <b>Обучение</b>", kb_train()); return
     if d == "open_set": send_section(call.message.chat.id, "⚙️ <b>Настройки</b>", kb_set()); return
     if d == "ai_models":
         try: bot.edit_message_text("⚙️ Модель:", call.message.chat.id, call.message.message_id, reply_markup=kb_models())
@@ -1367,11 +1405,47 @@ def me_id():
         except Exception: ME_ID = 0
     return ME_ID
 
+RU_COMMANDS = {
+ "старт":"start","меню":"start","начнём":"start","начнем":"start","привет":"start","здравствуй":"start","хай":"start","ку":"start",
+ "статус":"status","состояние":"status",
+ "лимиты":"limits","запросы":"limits","сколько запросов":"limits","сколько осталось":"limits","остаток":"limits",
+ "сводка":"summary","команды":"summary","что умеешь":"summary",
+ "помощь":"help","хелп":"help",
+ "настройки":"settings","ии":"ai","нейросеть":"ai","чат":"ai",
+ "нфт":"nft","nft":"nft","базовое":"basic","утилиты":"basic",
+ "игры":"games","поиграем":"games","обучение":"train","научи":"train",
+ "логи":"logs","ошибки":"logs","самопроверка":"selfcheck","проверка":"selfcheck",
+ "новости":"whatsnew","что нового":"whatsnew","экспорт":"export","бэкап":"export",
+ "обнови":"update","обновление":"update","голос вкл":"voice_on","голос выкл":"voice_off",
+}
+
 @bot.message_handler(func=lambda m: True, content_types=['text'])
 def on_text(m):
     if m.from_user.id != ADMIN_ID: return
     text = (m.text or "").strip()
-    if not text or text.startswith("/"): return
+    if not text: return
+    low = text.lower().strip()
+    if low in RU_COMMANDS:
+        cmd = RU_COMMANDS[low]
+        if cmd == "start": return cmd_start(m)
+        if cmd == "status": return cmd_status(m)
+        if cmd == "limits": return bot.send_message(m.chat.id, limits_text(), parse_mode="HTML")
+        if cmd in ("summary","help"): return send_long(m.chat.id, SUMMARY)
+        if cmd == "settings": return send_section(m.chat.id, "⚙️ <b>Настройки</b>", kb_set())
+        if cmd == "ai": return send_section(m.chat.id, "🧠 <b>ИИ</b>", kb_ai())
+        if cmd == "nft": return send_section(m.chat.id, "🕵️ <b>NFT</b>", kb_nft())
+        if cmd == "basic": return send_section(m.chat.id, "📦 <b>Базовое</b>", kb_basic())
+        if cmd == "games": return send_section(m.chat.id, "🎮 <b>Игры</b>", kb_games())
+        if cmd == "train": return send_section(m.chat.id, "🎓 <b>Обучение</b>", kb_train())
+        if cmd == "logs": return cmd_logs(m)
+        if cmd == "selfcheck": return bot.send_message(m.chat.id, selfcheck_text(), parse_mode="HTML")
+        if cmd == "whatsnew": return send_long(m.chat.id, WHATSNEW)
+        if cmd == "export": return cmd_export(m)
+        if cmd == "update": return cmd_update(m)
+        if cmd == "voice_on": return cmd_voice_on(m)
+        if cmd == "voice_off": return cmd_voice_off(m)
+        return
+    if text.startswith("/"): return
     if not rate_ok(m.from_user.id):
         return bot.reply_to(m, "⏳ Слишком часто. Подожди немного.")
     handle_text(m, text)
@@ -1494,7 +1568,10 @@ def handle_text(m, text):
     msg = bot.reply_to(m, "🧠 <i>Думаю…</i>", parse_mode="HTML")
     def run():
         try:
-            reply = agent_reply(text, ctx)
+            key = (text.strip().lower(), ctx[:100]); now = time.time()
+            if key in AI_CACHE and now - AI_CACHE[key]['ts'] < 300: reply = AI_CACHE[key]['data']
+            else:
+                reply = agent_reply(text, ctx); AI_CACHE[key] = {'ts': now, 'data': reply}
             try: bot.delete_message(m.chat.id, msg.message_id)
             except Exception: pass
             send_long(m.chat.id, reply)
@@ -1594,8 +1671,7 @@ def retention_cleanup():
     except Exception as e: log_err("retention", e)
 
 def weekly_backup_to_tg():
-    st = get_settings()
-    today = now_local().strftime("%Y-%m-%d")
+    st = get_settings(); today = now_local().strftime("%Y-%m-%d")
     if now_local().isoweekday() == 7 and st["backup_date"] != today and os.path.exists("nft_bot.db"):
         try:
             with open("nft_bot.db","rb") as f: data = f.read()
