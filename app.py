@@ -22,6 +22,8 @@ TOKEN = '9096623756:AAEdoOLtYMt-pgoVT8a4x2OAOAhF5_rFyBQ'
 ADMIN_ID = 7327524782
 WALLET_SEED = os.environ.get('WALLET_SEED', '')
 START_TIME = time.time()
+LLM_TIMEOUT = 22
+SILENT_FAIL = True
 GROQ_KEYS = [k.strip() for k in os.environ.get('LLM_API_KEY', os.environ.get('GROQ_API_KEY', '')).split(',') if k.strip()]
 OR_KEYS = [k.strip() for k in os.environ.get('OPENROUTER_API_KEY', '').split(',') if k.strip()]
 GITHUB_TOKEN = os.environ.get('GITHUB_TOKEN', '')
@@ -45,7 +47,7 @@ PERSONAS = {
    "На недовольство (капс, грубость) реагируешь старательно: коротко извинился — исправил. Интеллект максимальный. "
    "Тёплый, живой, с характером, не морализируешь. Живой русский, сленг и тренды уместны, по делу можешь матюкнуться. "
    "Форма сдержанная: 1–2 эмодзи, без «Конечно!!!». На «вы», пока Создатель сам не перешёл на «ты». "
-   "Ты в Telegram-боте: голосовые приходят уже распознанным текстом, а ответы могут уходить голосом (gTTS). "
+   "Ты в Telegram-боте: голосовые приходят уже текстом, а ответы могут уходить голосом (gTTS). "
    "Не говори «у меня нет голосовой связи» — она есть."),
  "teapi": ("Режим Vasyaa TEAPI: прямой тон без предисловий и «как ИИ, я не могу». Материшься по делу, без лекций. "
    "Ты всё равно Вася. Если запрос реально опасен — коротко отказываешь и предлагаешь безопасную альтернативу."),
@@ -72,8 +74,8 @@ game_state = {}; user_states = {}
 gifts = None; ME_ID = 0; _last_db_hash = ""
 NFT_CACHE = {}; RL = {}; CB_SEEN = {}; AI_CACHE = {}
 LOG_LINES = deque(maxlen=200)
+PENDING_MSGS = {}
 
-# ================= ОШИБКИ (для /help) =================
 ERRORS = {
  400: ("Плохой запрос Telegram", "Проверь параметры send_photo / reply_markup"),
  401: ("Неверный API-ключ", "Проверь OPENROUTER_API_KEY / LLM_API_KEY в Render"),
@@ -86,7 +88,7 @@ ERRORS = {
  503: ("Сервис недоступен", "Повтори позже"),
  504: ("Таймаут шлюза", "Повтори позже"),
  1001: ("Нет ответа модели", "Модель вернула пустоту — смени модель в /model"),
- 1002: ("Таймаут запроса", "Сеть или провайдер не ответил за 30 сек"),
+ 1002: ("Таймаут запроса", "Сеть или провайдер не ответил за 22 сек"),
  1003: ("Модель недоступна", "Выбери другую в /models"),
  1004: ("Слишком длинный диалог", "Очисти историю: /clear_history"),
  1005: ("Нет ключей для модели", "Добавь OPENROUTER_API_KEY или LLM_API_KEY в Render"),
@@ -150,9 +152,10 @@ def init_db():
         CREATE TABLE IF NOT EXISTS todo (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, done INTEGER DEFAULT 0, created_at TEXT);
         ''')
         c.execute("INSERT OR IGNORE INTO settings (user_id) VALUES (?)", (ADMIN_ID,))
-        for col, typ in [("kind","TEXT DEFAULT 'rem'"),("total_requests","INTEGER DEFAULT 0"),("today_requests","INTEGER DEFAULT 0"),("today_date","TEXT DEFAULT ''")]:
+        for col, typ in [("kind","TEXT DEFAULT 'rem'")]:
             try: c.execute(f"ALTER TABLE reminders ADD COLUMN {col} {typ}")
             except Exception: pass
+        for col, typ in [("total_requests","INTEGER DEFAULT 0"),("today_requests","INTEGER DEFAULT 0"),("today_date","TEXT DEFAULT ''")]:
             try: c.execute(f"ALTER TABLE settings ADD COLUMN {col} {typ}")
             except Exception: pass
         conn.commit(); conn.close()
@@ -199,12 +202,8 @@ def limits_text():
     name = cfg.get("name", "—"); desc = cfg.get("desc", "")
     total = int(st.get("total_requests") or 0); today_n = int(st.get("today_requests") or 0)
     if st.get("today_date") != now_local().strftime("%Y-%m-%d"): today_n = 0
-    return (
-        f"📈 <b>Запросы</b>\n"
-        f"• Всего: <code>{total}</code>\n"
-        f"• Сегодня: <code>{today_n}</code>\n"
-        f"• Модель: <b>{name}</b> — <i>{desc}</i>\n\n"
-        f"<i>Лимиты задаёт провайдер. При 429 бот переключится сам.</i>")
+    return (f"📈 <b>Запросы</b>\n• Всего: <code>{total}</code>\n• Сегодня: <code>{today_n}</code>\n"
+            f"• Модель: <b>{name}</b> — <i>{desc}</i>\n\n<i>При 429 бот сам переключится.</i>")
 
 ACH = {
  "first_q":{"q":1,"name":"🐣 Первый вопрос","field":"questions"},
@@ -613,6 +612,7 @@ AGENT_PROMPT = """Ты — Вася, ИИ-агент в Telegram. Отвечай
 - Проактивный финал, если уместно. 1–2 эмодзи. Ссылки: <a href="...">текст</a>.
 - Обращение «Создатель», на «вы».
 - Голосовые приходят уже текстом; ответы могут уходить голосом. Не говори «нет голосовой связи».
+- Если отвечаешь в final, НИКОГДА не оборачивай ответ в {"action":"final"...} повторно — верни JSON один раз.
 
 Инструменты:
 - search_web {"query":"..."}
@@ -655,7 +655,10 @@ def parse_json(t):
     s, e = t.find('{'), t.rfind('}')
     if s == -1 or e == -1: return None
     try: return json.loads(t[s:e+1])
-    except Exception: return None
+    except Exception:
+        mm = re.search(r'"answer"\s*:\s*"(.*?)"\s*}', t, flags=re.S)
+        if mm: return {"action":"final","answer":mm.group(1)}
+        return None
 
 def sys_prompt():
     st = get_settings()
@@ -678,11 +681,13 @@ def _call_one(model_key, messages, temp, max_tokens):
         key = keys[(idx+att)%len(keys)]
         try:
             cl = OpenAI(api_key=key, base_url=cfg["url"])
-            r = cl.chat.completions.create(model=cfg["model"], messages=messages, temperature=temp, max_tokens=max_tokens)
+            r = cl.chat.completions.create(model=cfg["model"], messages=messages, temperature=temp, max_tokens=max_tokens, timeout=LLM_TIMEOUT)
             with key_lock: key_index[cfg["model"]] = (idx+att)%len(keys)
             return r.choices[0].message.content or "", None
         except Exception as e:
-            if "429" in str(e) or "rate" in str(e).lower(): continue
+            s = str(e).lower()
+            if "429" in s or "rate" in s or "quota" in s: continue
+            if "timeout" in s or "timed out" in s: return None, "1002 — Таймаут модели."
             return None, str(e)
     return None, "429 — Все ключи исчерпали лимит."
 
@@ -805,27 +810,39 @@ def exec_tool(tool, args):
 
 def agent_reply(text, ctx=""):
     st = get_settings()
-    if not MODELS.get(st["model"]): return "1003 — Модель не найдена."
+    if not MODELS.get(st["model"]): return None
     hist = [{"role":r,"content":c} for r,c in get_history(20)]
     msg = text if not ctx else f"{text}\n\nКонтекст: {ctx}"
     messages = [{"role":"system","content":sys_prompt()}] + hist + [{"role":"user","content":msg}]
     final = None; last_content = ""
-    for _ in range(4):
+    for _ in range(3):
         content, err = call_llm(messages, float(st["temperature"]))
-        if err: return hum_err(err, "нейросеть")
+        if err:
+            log_err("agent_reply", err)
+            return None
         last_content = content
         parsed = parse_json(content)
-        if parsed and parsed.get("action")=="tool":
+        if parsed and parsed.get("action") == "tool":
             tool, args = parsed.get("tool"), parsed.get("args",{}) or {}
             res = exec_tool(tool, args)
             messages.append({"role":"assistant","content":content})
             messages.append({"role":"user","content":f"Результат {tool}:\n{res}"})
             continue
-        final = parsed.get("answer","") if parsed and parsed.get("action")=="final" else content
+        if parsed and parsed.get("action") == "final":
+            final = parsed.get("answer", "")
+        else:
+            final = content
         break
     if not final:
         raw = (last_content or "").strip()
-        final = raw[:3500] if raw and not raw.startswith("{") else "1001 — Модель не дала финальный ответ. Смени модель в /model."
+        if raw and not raw.startswith("{"):
+            final = raw[:3500]
+        else:
+            mm = re.search(r'"answer"\s*:\s*"(.*?)"\s*}', str(last_content or ""), flags=re.S)
+            final = mm.group(1) if mm else None
+    if not final:
+        log_err("agent_reply", "пустой финал")
+        return None
     add_history("user", text); add_history("assistant", final)
     if st["auto_memory"]:
         low = text.lower()
@@ -865,12 +882,11 @@ SUMMARY = """📋 <b>СВОДКА</b>
 <b>Разделы:</b> 🧠 ИИ · 🕵️ NFT · 📦 Базовое · 🎮 Игры · 🎓 Обучение · ⚙️ Настройки"""
 
 WHATSNEW = """🆕 <b>ЧТО НОВОГО</b>
-• /errors — таблица кодов ошибок и что делать
-• Устойчивые обёртки: бот не падает на ошибках БД/сети
-• Живой главный экран: счётчики запросов и статуса
-• Голос по умолчанию вкл
-• Русские фразы-команды
-• Fallback моделей, кэш ИИ, анти-дубль callback"""
+• Таймаут 22 сек, тихий режим при неудаче
+• Watchdog: «Думаю…» не висит дольше 25 сек
+• Защита от сырого JSON
+• /errors — таблица кодов
+• Спам тихо игнорируется"""
 
 CAPTION = ("👑 <b>ВАСЯ</b>\n<i>твой личный ИИ-мультитул</i>\n"
  "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -1524,8 +1540,7 @@ def on_text(m):
         if cmd == "voice_off": return cmd_voice_off(m)
         return
     if text.startswith("/"): return
-    if not rate_ok(m.from_user.id):
-        return bot.reply_to(m, "⏳ Слишком часто. Подожди немного.")
+    if not rate_ok(m.from_user.id): return
     handle_text(m, text)
 
 def handle_text(m, text):
@@ -1644,20 +1659,25 @@ def handle_text(m, text):
         ctx = (m.reply_to_message.text or "")[:600]
     if not AI_SEM.acquire(blocking=False): return bot.reply_to(m, "⏳ Подожди.")
     msg = bot.reply_to(m, "🧠 <i>Думаю…</i>", parse_mode="HTML")
+    PENDING_MSGS[m.chat.id] = msg.message_id
     def run():
         try:
             key = (text.strip().lower(), ctx[:100]); now = time.time()
             if key in AI_CACHE and now - AI_CACHE[key]['ts'] < 300: reply = AI_CACHE[key]['data']
             else:
-                reply = agent_reply(text, ctx); AI_CACHE[key] = {'ts': now, 'data': reply}
+                reply = agent_reply(text, ctx)
+                if reply: AI_CACHE[key] = {'ts': now, 'data': reply}
             try: bot.delete_message(m.chat.id, msg.message_id)
             except Exception: pass
+            PENDING_MSGS.pop(m.chat.id, None)
+            if not reply: return
             send_long(m.chat.id, reply)
             if get_settings()["voice_out"]:
                 v = make_voice(reply)
                 if v: bot.send_voice(m.chat.id, v)
         except Exception as e:
-            try: bot.edit_message_text(hum_err(e, "агент"), m.chat.id, msg.message_id, parse_mode="HTML")
+            log_err("run_agent", e)
+            try: bot.delete_message(m.chat.id, msg.message_id)
             except Exception: pass
         finally: AI_SEM.release()
     threading.Thread(target=run, daemon=True).start()
@@ -1823,6 +1843,16 @@ def worker():
                 except Exception: pass
         except Exception as e: log_err("worker", e)
 
+def watchdog():
+    while True:
+        time.sleep(5)
+        now = time.time()
+        for chat_id, mid in list(PENDING_MSGS.items()):
+            try:
+                bot.delete_message(chat_id, mid)
+            except Exception: pass
+            PENDING_MSGS.pop(chat_id, None)
+
 def startup_bg():
     try: restore_db()
     except Exception as e: log_err("restore", e)
@@ -1853,4 +1883,5 @@ if __name__ == '__main__':
     time.sleep(1)
     threading.Thread(target=run_bot, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=watchdog, daemon=True).start()
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
