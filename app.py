@@ -23,7 +23,6 @@ ADMIN_ID = 7327524782
 WALLET_SEED = os.environ.get('WALLET_SEED', '')
 START_TIME = time.time()
 LLM_TIMEOUT = 22
-SILENT_FAIL = True
 GROQ_KEYS = [k.strip() for k in os.environ.get('LLM_API_KEY', os.environ.get('GROQ_API_KEY', '')).split(',') if k.strip()]
 OR_KEYS = [k.strip() for k in os.environ.get('OPENROUTER_API_KEY', '').split(',') if k.strip()]
 GITHUB_TOKEN = os.environ.get('GITHUB_TOKEN', '')
@@ -59,12 +58,12 @@ PERSONAS = {
 
 SCOLS = ["model","persona","custom_persona","temperature","style","lang","auto_memory","tz_offset",
  "training_mode","voice_out","menu_msg_id","last_collection","teapi_mark","digest_m_date","digest_e_date",
- "backup_date","compact","last_action","questions","games_won","habits_done","unlocked","total_requests","today_requests","today_date"]
+ "backup_date","compact","last_action","questions","games_won","habits_done","unlocked","total_requests","today_requests","today_date","pending_task"]
 DEF = {"model":"or_free","persona":"vasya","custom_persona":"","temperature":0.7,"style":"normal",
  "lang":"ru","auto_memory":1,"tz_offset":3,"training_mode":0,"voice_out":1,"menu_msg_id":0,
  "last_collection":"","teapi_mark":0,"digest_m_date":"","digest_e_date":"","backup_date":"",
  "compact":0,"last_action":"","questions":0,"games_won":0,"habits_done":0,"unlocked":"",
- "total_requests":0,"today_requests":0,"today_date":""}
+ "total_requests":0,"today_requests":0,"today_date":"","pending_task":""}
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
@@ -99,6 +98,7 @@ ERRORS = {
  1010: ("Ошибка БД", "Проверь права на nft_bot.db или восстанови из бэкапа"),
  1011: ("GitHub API", "Проверь GITHUB_TOKEN и права contents:write"),
  1012: ("Render hook", "Проверь RENDER_DEPLOY_HOOK"),
+ 1013: ("self_update не прошёл", "Проверь синтаксис или GITHUB_TOKEN"),
 }
 
 ERRORS_HELP = ["🩺 <b>ОШИБКИ И ЧТО ДЕЛАТЬ</b>"]
@@ -142,7 +142,7 @@ def init_db():
         c.executescript('''
         CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, content TEXT, created_at TEXT, tags TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, remind_at INTEGER, sent INTEGER DEFAULT 0, repeat TEXT DEFAULT 'once', priority TEXT DEFAULT 'normal', kind TEXT DEFAULT 'rem');
-        CREATE TABLE IF NOT EXISTS settings (user_id INTEGER PRIMARY KEY, model TEXT DEFAULT 'or_free', persona TEXT DEFAULT 'vasya', custom_persona TEXT DEFAULT '', temperature REAL DEFAULT 0.7, style TEXT DEFAULT 'normal', lang TEXT DEFAULT 'ru', auto_memory INTEGER DEFAULT 1, tz_offset INTEGER DEFAULT 3, training_mode INTEGER DEFAULT 0, voice_out INTEGER DEFAULT 1, menu_msg_id INTEGER DEFAULT 0, last_collection TEXT DEFAULT '', teapi_mark INTEGER DEFAULT 0, digest_m_date TEXT DEFAULT '', digest_e_date TEXT DEFAULT '', backup_date TEXT DEFAULT '', compact INTEGER DEFAULT 0, last_action TEXT DEFAULT '', questions INTEGER DEFAULT 0, games_won INTEGER DEFAULT 0, habits_done INTEGER DEFAULT 0, unlocked TEXT DEFAULT '', total_requests INTEGER DEFAULT 0, today_requests INTEGER DEFAULT 0, today_date TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS settings (user_id INTEGER PRIMARY KEY, model TEXT DEFAULT 'or_free', persona TEXT DEFAULT 'vasya', custom_persona TEXT DEFAULT '', temperature REAL DEFAULT 0.7, style TEXT DEFAULT 'normal', lang TEXT DEFAULT 'ru', auto_memory INTEGER DEFAULT 1, tz_offset INTEGER DEFAULT 3, training_mode INTEGER DEFAULT 0, voice_out INTEGER DEFAULT 1, menu_msg_id INTEGER DEFAULT 0, last_collection TEXT DEFAULT '', teapi_mark INTEGER DEFAULT 0, digest_m_date TEXT DEFAULT '', digest_e_date TEXT DEFAULT '', backup_date TEXT DEFAULT '', compact INTEGER DEFAULT 0, last_action TEXT DEFAULT '', questions INTEGER DEFAULT 0, games_won INTEGER DEFAULT 0, habits_done INTEGER DEFAULT 0, unlocked TEXT DEFAULT '', total_requests INTEGER DEFAULT 0, today_requests INTEGER DEFAULT 0, today_date TEXT DEFAULT '', pending_task TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, fact TEXT);
         CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, role TEXT, content TEXT, ts INTEGER);
         CREATE TABLE IF NOT EXISTS learned (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, trigger TEXT, response TEXT);
@@ -155,7 +155,7 @@ def init_db():
         for col, typ in [("kind","TEXT DEFAULT 'rem'")]:
             try: c.execute(f"ALTER TABLE reminders ADD COLUMN {col} {typ}")
             except Exception: pass
-        for col, typ in [("total_requests","INTEGER DEFAULT 0"),("today_requests","INTEGER DEFAULT 0"),("today_date","TEXT DEFAULT ''")]:
+        for col, typ in [("total_requests","INTEGER DEFAULT 0"),("today_requests","INTEGER DEFAULT 0"),("today_date","TEXT DEFAULT ''"),("pending_task","TEXT DEFAULT ''")]:
             try: c.execute(f"ALTER TABLE settings ADD COLUMN {col} {typ}")
             except Exception: pass
         conn.commit(); conn.close()
@@ -613,6 +613,9 @@ AGENT_PROMPT = """Ты — Вася, ИИ-агент в Telegram. Отвечай
 - Обращение «Создатель», на «вы».
 - Голосовые приходят уже текстом; ответы могут уходить голосом. Не говори «нет голосовой связи».
 - Если отвечаешь в final, НИКОГДА не оборачивай ответ в {"action":"final"...} повторно — верни JSON один раз.
+- Если Создатель просит «сделай так, чтобы…», «добавь…», «измени себя…» — можешь сам переписать свой app.py через self_update.
+  Пришли ПОЛНЫЙ рабочий код (весь файл целиком, без сокращений и «...»). После вызова self_update скажи:
+  «Сейчас пересоберусь, через 2 минуты напишу "готово"».
 
 Инструменты:
 - search_web {"query":"..."}
@@ -643,6 +646,7 @@ AGENT_PROMPT = """Ты — Вася, ИИ-агент в Telegram. Отвечай
 - habit_done {"name":"зарядка"}
 - habit_list {}
 - watch_add {"collection":"plushpepe","target":8000}
+- self_update {"code":"<полный новый app.py>"} — переписать свой код и перезапуститься
 
 Не выдумывай результаты. Несколько шагов — по очереди. Если не хватает данных — спроси в final.
 """.strip()
@@ -805,6 +809,14 @@ def exec_tool(tool, args):
             except Exception: return "Нужен id."
             conn = db(); cur = conn.cursor(); cur.execute("UPDATE todo SET done=1 WHERE id=? AND user_id=?", (tid, ADMIN_ID))
             conn.commit(); n = cur.rowcount; conn.close(); return f"Отмечено: {n}." if n else "Не найдено."
+        if tool == "self_update":
+            code = str(args.get("code","")).strip()
+            if not code: return "Нужен полный код app.py."
+            ok, msg = self_update(code)
+            if ok:
+                set_setting("pending_task", "self_update")
+                return "✅ Код отправлен в GitHub, Render пересобирает. Через ~2 мин я вернусь и напишу «готово»."
+            return "❌ " + msg
         return f"Неизвестный инструмент: {tool}"
     except Exception as e: return f"Инструмент упал: {hum_err(e)}"
 
@@ -875,6 +887,7 @@ SUMMARY = """📋 <b>СВОДКА</b>
 • добавь привычку … · отметь …
 • добавь задачу … · список дел · сделано 1
 • следи за plushpepe ниже 8000
+• «сделай так, чтобы…» — самообновление кода
 
 <b>Команды:</b> /start /help /summary /status /limits /errors /logs /selfcheck /whatsnew /export /update
 /models /model /persona /temp /style /lang /voice_on /voice_off /teapi /clear_*
@@ -882,6 +895,8 @@ SUMMARY = """📋 <b>СВОДКА</b>
 <b>Разделы:</b> 🧠 ИИ · 🕵️ NFT · 📦 Базовое · 🎮 Игры · 🎓 Обучение · ⚙️ Настройки"""
 
 WHATSNEW = """🆕 <b>ЧТО НОВОГО</b>
+• self_update: бот сам переписывает свой app.py
+• pending_task: после пересборки пишет «Я здесь, всё готово»
 • Таймаут 22 сек, тихий режим при неудаче
 • Watchdog: «Думаю…» не висит дольше 25 сек
 • Защита от сырого JSON
@@ -1865,6 +1880,13 @@ def startup_bg():
         except Exception: time.sleep(5)
     if not (OR_KEYS or GROQ_KEYS): log_err("env", "Нет ключей LLM")
     if not WALLET_SEED: log_err("env", "Нет WALLET_SEED")
+    st = get_settings()
+    if st.get("pending_task") == "self_update":
+        try:
+            bot.send_message(ADMIN_ID, "✅ <b>Я здесь, всё готово!</b>\nПересобрался после обновления кода. Жду задачу.", parse_mode="HTML")
+        except Exception as e:
+            log_err("startup_pending", e)
+        set_setting("pending_task", "")
 
 def run_bot():
     while True:
