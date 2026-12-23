@@ -1253,7 +1253,6 @@ def send_main_menu(chat_id):
 
 def send_section(chat_id, text, kb): bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
 
-@bot.message_handler(commands=['start'])
 GREETINGS = [
     "С возвращением, Создатель. Меню готово.",
     "О, ты тут. Лови меню.",
@@ -1272,6 +1271,7 @@ GREETINGS = [
     "Слушаю внимательно. Меню перед тобой.",
 ]
 
+@bot.message_handler(commands=['start'])
 def cmd_start(m):
     if m.from_user.id != ADMIN_ID: return
     user_states[ADMIN_ID] = "menu"; game_state[ADMIN_ID] = None
